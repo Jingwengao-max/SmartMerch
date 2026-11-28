@@ -1,0 +1,72 @@
+{
+  "templateId": "reference-1794886847403",
+  "productTitle": "柔光粉金女士香水",
+  "inputDecorations": [
+    {
+      "id": "decoration_1",
+      "function": "强调",
+      "kind": "几何图形",
+      "importance": "secondary",
+      "description": "主标题上方的装饰物"
+    },
+    {
+      "id": "decoration_2",
+      "function": "点缀",
+      "kind": "真实物品",
+      "importance": "secondary",
+      "description": "主物体右下角的点缀物"
+    },
+    {
+      "id": "decoration_3",
+      "function": "装饰",
+      "kind": "真实物品",
+      "importance": "secondary",
+      "description": "主物体左侧的装饰物"
+    },
+    {
+      "id": "decoration_4",
+      "function": "装饰",
+      "kind": "真实物品",
+      "importance": "secondary",
+      "description": "主物体右侧的装饰物"
+    },
+    {
+      "id": "decoration_5",
+      "function": "装饰",
+      "kind": "真实物品",
+      "importance": "secondary",
+      "description": "主物体左下角的装饰物"
+    }
+  ],
+  "plannerResult": {
+    "scene": "海报采用柔和渐变粉金背景，中央放置香水瓶作为视觉重心，光影轻盈通透，营造出梦幻、优雅的氛围；构图简洁对称，材质呈现丝绒与磨砂玻璃质感，突出柔光感与女性气质。",
+    "decorations": [
+      {
+        "id": "decoration_1",
+        "style": "极简柔光几何",
+        "item": "半透明粉金色菱形切片"
+      },
+      {
+        "id": "decoration_2",
+        "style": "柔焦写实",
+        "item": "一瓣微卷的玫瑰花瓣"
+      },
+      {
+        "id": "decoration_3",
+        "style": "柔焦写实",
+        "item": "一小枝含苞的樱花枝"
+      },
+      {
+        "id": "decoration_4",
+        "style": "柔焦写实",
+        "item": "一缕垂落的真丝缎带"
+      },
+      {
+        "id": "decoration_5",
+        "style": "柔焦写实",
+        "item": "一颗露珠凝结的珍珠"
+      }
+    ],
+    "source": "text_model"
+  }
+}

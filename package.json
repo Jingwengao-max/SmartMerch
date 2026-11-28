@@ -9,9 +9,17 @@
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
     "test:title": "cd backend && ..\\.venv\\Scripts\\python.exe -m unittest -v test_title_layout.py",
-    "test:templates": "cd backend && ..\\.venv\\Scripts\\python.exe -m unittest -v test_poster_analyzer.py test_template_compiler.py test_template_instantiate.py test_template_store.py"
+    "test:templates": "cd backend && ..\\.venv\\Scripts\\python.exe -m unittest -v test_poster_analyzer.py test_template_compiler.py test_template_instantiate.py test_template_store.py test_decorations.py test_decoration_service.py test_template_copywriter.py test_title_font_selector.py"
   },
   "dependencies": {
+    "@fontpkg/lxgw-975-gothic-sc": "^2.1.0",
+    "@fontpkg/lxgw-glear-gothic": "^0.211.1",
+    "@fontpkg/lxgw-heart-serif": "^0.910.0",
+    "@fontpkg/lxgw-neo-xi-hei": "^1.110.0",
+    "@fontpkg/lxgw-neo-zhi-song": "^0.910.0",
+    "@fontpkg/lxgw-zhen-kai": "^0.60.0",
+    "@fontpkg/smiley-sans": "^2.0.4",
+    "@fontsource/liu-jian-mao-cao": "^5.3.0",
     "@fontsource/long-cang": "^5.3.0",
     "@fontsource/lxgw-wenkai": "^5.3.0",
     "@fontsource/ma-shan-zheng": "^5.3.1",
@@ -20,6 +28,7 @@
     "@fontsource/zcool-kuaile": "^5.3.0",
     "@fontsource/zcool-qingke-huangyou": "^5.3.0",
     "@fontsource/zcool-xiaowei": "^5.3.0",
+    "@fontsource/zhi-mang-xing": "^5.3.0",
     "vue": "^3.5.43",
     "vue-router": "^5.3.1"
   },

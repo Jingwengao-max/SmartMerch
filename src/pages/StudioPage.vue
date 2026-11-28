@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount } from 'vue'
+import { useRoute } from 'vue-router'
 import { useStudio } from '@/composables/useStudio'
 import StudioHeader from '@/components/studio/StudioHeader.vue'
 import StageNav from '@/components/studio/StageNav.vue'
 import CanvasStage from '@/components/studio/CanvasStage.vue'
 import ControlPanel from '@/components/studio/ControlPanel.vue'
 
-const { setFile, reset } = useStudio()
+const route = useRoute()
+const { setFile, reset, selectDynamicTemplate } = useStudio()
 
 function onPaste(e: ClipboardEvent) {
   const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith('image/'))
@@ -14,8 +16,12 @@ function onPaste(e: ClipboardEvent) {
   if (file) setFile(file)
 }
 
-onMounted(() => {
+onMounted(async () => {
   reset()
+  const requestedTemplate = route.query.template
+  if (typeof requestedTemplate === 'string' && requestedTemplate) {
+    await selectDynamicTemplate(requestedTemplate)
+  }
   window.addEventListener('paste', onPaste)
 })
 onBeforeUnmount(() => window.removeEventListener('paste', onPaste))

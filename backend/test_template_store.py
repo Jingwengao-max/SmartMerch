@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from template_compiler import compile_analysis
-from template_store import list_templates, load_template, save_template
+from template_store import list_templates, load_template, save_template, validate_template
 
 
 ROOT = Path(__file__).resolve().parent
@@ -27,10 +27,9 @@ class TemplateStoreTests(unittest.TestCase):
             self.assertEqual(saved["templateId"], "template_sample")
             loaded = load_template("template_sample", base_dir)
             self.assertEqual(loaded["name"], "秋日模板")
-            self.assertEqual(
-                loaded["background"]["sourceUrl"],
-                "/generated/analysis/sample/source.jpg",
-            )
+            self.assertEqual(loaded["background"]["mode"], "solid")
+            self.assertEqual(loaded["background"]["color"], "#f7f0df")
+            self.assertNotIn("sourceUrl", loaded["background"])
 
     def test_list_templates_returns_summary(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -40,14 +39,38 @@ class TemplateStoreTests(unittest.TestCase):
             self.assertEqual(len(summaries), 1)
             self.assertEqual(summaries[0]["fieldCount"], 4)
             self.assertEqual(summaries[0]["layerCount"], 4)
-            self.assertEqual(
-                summaries[0]["previewUrl"], "/generated/analysis/sample/source.jpg"
-            )
+            self.assertEqual(summaries[0]["backgroundColor"], "#f7f0df")
 
     def test_rejects_unsafe_template_id(self):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises(ValueError):
                 save_template(self.template, Path(temporary), "../outside")
+
+    def test_validation_accepts_layer_and_style_edits(self):
+        template = json.loads(json.dumps(self.template))
+        template["layers"][0]["bbox"] = [0.1, 0.1, 0.4, 0.2]
+        template["layers"][0]["zIndex"] = 9
+        template["style"]["adjectives"] = ["温暖", "克制", "自然"]
+        template["generationPrompt"] = "整体暖色纸感，商品居中。"
+        validate_template(template)
+
+    def test_validation_rejects_bbox_out_of_canvas(self):
+        template = json.loads(json.dumps(self.template))
+        template["layers"][0]["bbox"] = [0.9, 0.9, 0.5, 0.5]
+        with self.assertRaises(ValueError):
+            validate_template(template)
+
+    def test_validation_rejects_duplicate_layer_id(self):
+        template = json.loads(json.dumps(self.template))
+        template["layers"][1]["id"] = template["layers"][0]["id"]
+        with self.assertRaises(ValueError):
+            validate_template(template)
+
+    def test_validation_rejects_too_many_adjectives(self):
+        template = json.loads(json.dumps(self.template))
+        template["style"]["adjectives"] = ["a", "b", "c", "d", "e", "f"]
+        with self.assertRaises(ValueError):
+            validate_template(template)
 
 
 if __name__ == "__main__":

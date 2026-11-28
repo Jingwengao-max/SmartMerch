@@ -1,0 +1,115 @@
+{
+  "createdAt": "2026-11-24T02:49:00.473937+00:00",
+  "metadata": {
+    "jobId": "manual-demo",
+    "templateId": "reference-1794886847403"
+  },
+  "input": {
+    "style": [],
+    "productTitle": "桌面式智能摄像设备",
+    "decorations": [
+      {
+        "id": "decoration_1",
+        "function": "强调",
+        "kind": "几何图形",
+        "importance": "secondary",
+        "description": "主标题上方的装饰物"
+      },
+      {
+        "id": "decoration_2",
+        "function": "点缀",
+        "kind": "真实物品",
+        "importance": "secondary",
+        "description": "主物体右下角的点缀物"
+      },
+      {
+        "id": "decoration_3",
+        "function": "装饰",
+        "kind": "真实物品",
+        "importance": "secondary",
+        "description": "主物体左侧的装饰物"
+      },
+      {
+        "id": "decoration_4",
+        "function": "装饰",
+        "kind": "真实物品",
+        "importance": "secondary",
+        "description": "主物体右侧的装饰物"
+      },
+      {
+        "id": "decoration_5",
+        "function": "装饰",
+        "kind": "真实物品",
+        "importance": "secondary",
+        "description": "主物体左下角的装饰物"
+      }
+    ]
+  },
+  "request": {
+    "model": "qwen3-vl-plus",
+    "systemPrompt": "你是电商海报视觉策划。你会收到五个风格形容词、若干装饰的“功能/类型”，以及商品标题。\n\n请先描述整张海报的整体画面，再为每个装饰生成一条可以交给图像生成模型的提示。\n\n硬性要求：\n1. style 是形容词，不要把它当成商品。\n2. 装饰 item 必须与商品标题和整体画面相关，只能是单一物体或单一图形；\n   不要出现文字、Logo、水印、边框、拼图、人物，也不要多个主体。\n3. 每个 decoration 的 id 必须原样返回，不能新增、遗漏或改写。\n4. 整体画面描述要包含构图、氛围、光影、材质和视觉重心，2 到 3 句话。\n5. “位置提示”只说明相对标题、商品或画布的位置，以及装饰的主次和功能。\n   它不包含原海报物品信息。禁止猜测或还原原海报中的具体物品，\n   装饰题材必须由当前商品标题和风格重新设计。\n\n只返回 JSON，不要 Markdown：\n{\"scene\":\"整体画面描述\",\"decorations\":[{\"id\":\"dec_1\",\"style\":\"装饰的视觉风格\",\"item\":\"具体应该放什么\"}]}",
+    "userPrompt": "风格形容词：未提供\n商品标题：桌面式智能摄像设备\n装饰列表：\n- id=decoration_1，功能=强调，类型=几何图形，重要度=secondary，位置提示=主标题上方的装饰物\n- id=decoration_2，功能=点缀，类型=真实物品，重要度=secondary，位置提示=主物体右下角的点缀物\n- id=decoration_3，功能=装饰，类型=真实物品，重要度=secondary，位置提示=主物体左侧的装饰物\n- id=decoration_4，功能=装饰，类型=真实物品，重要度=secondary，位置提示=主物体右侧的装饰物\n- id=decoration_5，功能=装饰，类型=真实物品，重要度=secondary，位置提示=主物体左下角的装饰物"
+  },
+  "rawResponse": {
+    "scene": "画面采用极简科技风构图，主体为桌面式智能摄像设备居中偏下放置，背景为哑光浅灰渐变，柔和顶光营造干净通透的质感；视觉重心落在设备本身，辅以几何与自然元素平衡科技感与亲和力。",
+    "decorations": [
+      {
+        "id": "decoration_1",
+        "style": "极简线条感金属质感几何图形",
+        "item": "悬浮的六边形镂空金属环"
+      },
+      {
+        "id": "decoration_2",
+        "style": "哑光陶瓷质感真实物品",
+        "item": "小型多肉植物盆栽"
+      },
+      {
+        "id": "decoration_3",
+        "style": "温润木质纹理真实物品",
+        "item": "迷你原木书立"
+      },
+      {
+        "id": "decoration_4",
+        "style": "磨砂玻璃质感真实物品",
+        "item": "透明圆柱形香薰扩香石"
+      },
+      {
+        "id": "decoration_5",
+        "style": "亚光金属真实物品",
+        "item": "微型黄铜镇纸"
+      }
+    ]
+  },
+  "error": "",
+  "result": {
+    "scene": "画面采用极简科技风构图，主体为桌面式智能摄像设备居中偏下放置，背景为哑光浅灰渐变，柔和顶光营造干净通透的质感；视觉重心落在设备本身，辅以几何与自然元素平衡科技感与亲和力。",
+    "decorations": [
+      {
+        "id": "decoration_1",
+        "style": "极简线条感金属质感几何图形",
+        "item": "悬浮的六边形镂空金属环"
+      },
+      {
+        "id": "decoration_2",
+        "style": "哑光陶瓷质感真实物品",
+        "item": "小型多肉植物盆栽"
+      },
+      {
+        "id": "decoration_3",
+        "style": "温润木质纹理真实物品",
+        "item": "迷你原木书立"
+      },
+      {
+        "id": "decoration_4",
+        "style": "磨砂玻璃质感真实物品",
+        "item": "透明圆柱形香薰扩香石"
+      },
+      {
+        "id": "decoration_5",
+        "style": "亚光金属真实物品",
+        "item": "微型黄铜镇纸"
+      }
+    ],
+    "source": "text_model"
+  }
+}

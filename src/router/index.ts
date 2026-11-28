@@ -17,9 +17,9 @@ const router = createRouter({
       component: () => import('@/pages/TemplateImportPage.vue'),
     },
     {
-      path: '/template-generate',
-      name: 'template-generate',
-      component: () => import('@/pages/TemplateGeneratePage.vue'),
+      path: '/template-editor/:templateId',
+      name: 'template-editor',
+      component: () => import('@/pages/TemplateEditorPage.vue'),
     },
   ],
   scrollBehavior(_to, _from, savedPosition) {

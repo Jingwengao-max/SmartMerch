@@ -63,7 +63,93 @@ export const FONT_OPTIONS: FontOption[] = [
     category: 'handwriting',
     stack: '"Long Cang", "LXGW WenKai", serif',
   },
+  {
+    id: 'liu_jian_mao_cao',
+    label: '刘建毛草',
+    description: '奔放毛草书，适合强烈的中国风标题',
+    category: 'calligraphy',
+    stack: '"Liu Jian Mao Cao", "Ma Shan Zheng", serif',
+  },
+  {
+    id: 'zhi_mang_xing',
+    label: '志莽行书',
+    description: '速度感明显的行书，适合艺术和文化主题',
+    category: 'handwriting',
+    stack: '"Zhi Mang Xing", "Long Cang", serif',
+  },
+  {
+    id: 'neo_xihei',
+    label: '霞鹜新晰黑',
+    description: '现代、干净、结构清楚，适合科技和说明型标题',
+    category: 'sans',
+    stack: '"LXGW Neo XiHei", "Noto Sans SC", sans-serif',
+  },
+  {
+    id: 'neo_zhisong',
+    label: '霞鹜新致宋',
+    description: '精细的新宋体，适合正式、文化和精品内容',
+    category: 'serif',
+    stack: '"LXGW Neo ZhiSong", "Noto Serif SC", serif',
+  },
+  {
+    id: 'heart_serif',
+    label: '霞鹜铭心宋',
+    description: '高对比装饰宋体，适合奢华和高级美妆标题',
+    category: 'editorial',
+    stack: '"LXGW Heart Serif", "Noto Serif SC", serif',
+  },
+  {
+    id: 'clear_gothic',
+    label: '霞鹜晰黑',
+    description: '理性、清晰的黑体，适合科技与信息界面',
+    category: 'sans',
+    stack: '"LXGW Clear Gothic", "Noto Sans SC", sans-serif',
+  },
+  {
+    id: 'gothic_975',
+    label: '霞鹜975黑体',
+    description: '紧凑有力的现代黑体，适合科技和促销标题',
+    category: 'sans',
+    stack: '"LXGW 975 Gothic SC", "Noto Sans SC", sans-serif',
+  },
+  {
+    id: 'zhen_kai',
+    label: '霞鹜臻楷',
+    description: '规整雅致的楷体，适合正式和文化类标题',
+    category: 'calligraphy',
+    stack: '"LXGW ZhenKai", "Noto Serif SC", serif',
+  },
+  {
+    id: 'smiley',
+    label: '得意黑',
+    description: '窄斜、有速度感，适合潮流科技和活动标题',
+    category: 'display',
+    stack: '"Smiley Sans", "Noto Sans SC", sans-serif',
+  },
 ]
+
+export interface FontGroup {
+  id: string
+  label: string
+  fonts: FontOption[]
+}
+
+const GROUP_DEFINITIONS: Array<{ id: string; label: string; ids: string[] }> = [
+  { id: 'minimal', label: '极简高级', ids: ['sans', 'neo_zhisong', 'wenkai'] },
+  { id: 'luxury', label: '花哨奢华', ids: ['heart_serif', 'xiaowei', 'qingke'] },
+  { id: 'chinese', label: '中国风', ids: ['brush', 'hand', 'liu_jian_mao_cao'] },
+  { id: 'tech', label: '科技风', ids: ['smiley', 'clear_gothic', 'gothic_975'] },
+  { id: 'formal', label: '正式风', ids: ['serif', 'neo_xihei', 'zhen_kai'] },
+  { id: 'expressive', label: '个性手写', ids: ['kuaile', 'zhi_mang_xing'] },
+]
+
+export const FONT_GROUPS: FontGroup[] = GROUP_DEFINITIONS.map((group) => ({
+  id: group.id,
+  label: group.label,
+  fonts: group.ids
+    .map((id) => FONT_OPTIONS.find((font) => font.id === id))
+    .filter((font): font is FontOption => Boolean(font)),
+}))
 
 const FONT_ALIASES: Record<string, string> = {
   hei: 'sans',

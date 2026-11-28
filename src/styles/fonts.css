@@ -94,3 +94,75 @@
   font-style: normal;
   font-weight: 400;
 }
+
+@font-face {
+  font-family: "Liu Jian Mao Cao";
+  src: url("../../node_modules/@fontsource/liu-jian-mao-cao/files/liu-jian-mao-cao-chinese-simplified-400-normal.woff2") format("woff2");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "Zhi Mang Xing";
+  src: url("../../node_modules/@fontsource/zhi-mang-xing/files/zhi-mang-xing-chinese-simplified-400-normal.woff2") format("woff2");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "LXGW Neo XiHei";
+  src: url("../../node_modules/@fontpkg/lxgw-neo-xi-hei/LXGWNeoXiHei.ttf") format("truetype");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "LXGW Neo ZhiSong";
+  src: url("../../node_modules/@fontpkg/lxgw-neo-zhi-song/LXGWNeoZhiSong.ttf") format("truetype");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "LXGW Heart Serif";
+  src: url("../../node_modules/@fontpkg/lxgw-heart-serif/LXGWHeartSerif.ttf") format("truetype");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "LXGW Clear Gothic";
+  src: url("../../node_modules/@fontpkg/lxgw-glear-gothic/LXGWClearGothic-Regular.ttf") format("truetype");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "LXGW 975 Gothic SC";
+  src: url("../../node_modules/@fontpkg/lxgw-975-gothic-sc/Lxgw975GoSC-400W.ttf") format("truetype");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "LXGW ZhenKai";
+  src: url("../../node_modules/@fontpkg/lxgw-zhen-kai/LXGWZhenKai.ttf") format("truetype");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "Smiley Sans";
+  src: url("../../node_modules/@fontpkg/smiley-sans/SmileySans-Oblique.ttf.woff2") format("woff2");
+  font-display: swap;
+  font-style: oblique;
+  font-weight: 400;
+}

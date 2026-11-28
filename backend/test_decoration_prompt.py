@@ -1,0 +1,105 @@
+"""装饰提示词文本模型的离线测试。"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import decoration_prompt
+
+
+def _response(payload: dict) -> mock.Mock:
+    response = mock.Mock()
+    response.status_code = 200
+    response.ok = True
+    response.json.return_value = {
+        "choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]
+    }
+    return response
+
+
+class DecorationPromptTests(unittest.TestCase):
+    STYLE = ["温暖", "克制", "自然", "手作感", "明快"]
+    DECORATIONS = [
+        {"id": "decoration_1", "function": "后方衬托", "kind": "涂鸦", "importance": "primary"},
+    ]
+
+    def test_text_model_returns_scene_and_item(self):
+        payload = {
+            "scene": "暖色纸感画面，商品居中，装饰作为背景衬托。",
+            "decorations": [
+                {"id": "decoration_1", "style": "手绘线条", "item": "简化陶瓷杯轮廓"},
+            ],
+        }
+        env = {
+            "AI_API_URL": "https://example.test/v1",
+            "AI_API_KEY": "test-key",
+            "AI_TEXT_MODEL": "text-model",
+        }
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("requests.post", return_value=_response(payload)) as post:
+            with tempfile.TemporaryDirectory() as temporary:
+                log_path = Path(temporary) / "decoration_plan.json"
+                result = decoration_prompt.compose_decoration_prompts(
+                    self.STYLE,
+                    self.DECORATIONS,
+                    "手工陶瓷杯",
+                    log_path=log_path,
+                    metadata={"jobId": "job-1"},
+                )
+                logged = json.loads(log_path.read_text(encoding="utf-8"))
+        self.assertEqual(result["source"], "text_model")
+        self.assertIn("暖色纸感", result["scene"])
+        self.assertEqual(result["decorations"][0]["item"], "简化陶瓷杯轮廓")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "text-model")
+        self.assertIn(
+            "禁止猜测或还原原海报中的具体物品",
+            post.call_args.kwargs["json"]["messages"][0]["content"],
+        )
+        self.assertEqual(logged["metadata"]["jobId"], "job-1")
+        self.assertEqual(logged["result"]["decorations"][0]["id"], "decoration_1")
+        self.assertIn("手工陶瓷杯", logged["request"]["userPrompt"])
+
+    def test_missing_decoration_falls_back(self):
+        payload = {
+            "scene": "整体画面",
+            "decorations": [
+                {"id": "dec_1", "style": "手绘", "item": "杯形轮廓"},
+            ],
+        }
+        env = {"AI_API_URL": "https://example.test/v1", "AI_API_KEY": "k"}
+        decorations = [
+            {"id": "decoration_1", "function": "点缀", "kind": "涂鸦"},
+            {"id": "decoration_2", "function": "后方衬托", "kind": "纹理"},
+        ]
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("requests.post", return_value=_response(payload)):
+            result = decoration_prompt.compose_decoration_prompts(
+                self.STYLE, decorations, "陶杯"
+            )
+        self.assertEqual(result["source"], "local_fallback")
+        self.assertEqual(len(result["decorations"]), 2)
+
+    def test_unconfigured_uses_fallback(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with tempfile.TemporaryDirectory() as temporary:
+                log_path = Path(temporary) / "decoration_plan.json"
+                result = decoration_prompt.compose_decoration_prompts(
+                    self.STYLE,
+                    self.DECORATIONS,
+                    "陶杯",
+                    log_path=log_path,
+                )
+                logged = json.loads(log_path.read_text(encoding="utf-8"))
+        self.assertEqual(result["source"], "local_fallback")
+        self.assertIn("陶杯", result["decorations"][0]["item"])
+        self.assertNotIn("涂鸦", result["decorations"][0]["item"])
+        self.assertIn("not configured", logged["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()
