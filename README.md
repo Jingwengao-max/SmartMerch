@@ -1,186 +1,243 @@
 # 智绘商品 SmartMerch
 
-智绘商品是一个面向课程实验与竞赛展示的 AI 商品宣传海报生成系统。用户上传一张商品照片，系统完成自动抠图、商品文案辅助、参考版式生成、分图层编辑和高清 PNG 导出，形成“商品图 → 可编辑宣传海报”的完整闭环。
+SmartMerch 是一个面向课程实验和竞赛展示的 AI 商品海报工作流。它支持两种创作方式：
 
-## 一、项目当前状态
+- 商品图直接生成：上传商品照片，自动抠图、生成文案、排版、编辑并导出。
+- 参考海报复用：上传参考海报，解析排版元素并保存为动态模板，再用新商品复用模板生成作品。
 
-项目目前已经打通以下流程：
+当前 `cxy-work` 分支的重点是“参考海报解析与模板复用”，不是简单地把原海报当作背景重新贴字。系统最终复用的是结构化布局、文字样式、图层关系、纯色背景和装饰槽位。
 
-1. 上传 JPG、PNG 或 WEBP 商品照片。
-2. 使用 `rembg` 自动抠出商品主体；透明 PNG 可直接使用。
-3. 人工填写中文商品名，使用统一的 AI 模型生成英文商品名。
-4. 使用视觉模型分析商品图片，推荐卖点、品牌口号和标签文案。
-5. 用户选择 AI 建议后仍可人工修改，也可以输入意见让模型局部重写。
-6. 根据 4 张参考海报学习出的版式先验生成 1080×1440 海报。
-7. 根据商品抠图轮廓生成同色简笔画装饰。
-8. 在分图层编辑器中调整文字、位置、尺寸和颜色。
-9. 导出 PNG，文件名为 `智绘商品-商品名称.png`。
+## 一、核心能力
 
-AI 能力是可选的。没有配置 API 时，抠图、手工填写、海报生成、分层编辑和 PNG 导出仍可使用；英文名生成、AI 推荐和按意见改写不可用。
+### 1. AI 解析参考海报
 
-## 二、输入与输出
+- 上传参考海报，由视觉模型识别标题、商品、价格、卖点、装饰等元素。
+- 返回结构化的位置、尺寸、语义角色、图层顺序、透明度和可编辑文字样式。
+- AI 结果只是初稿，可在校正页继续修改，不会直接进入最终模板。
 
-### 输入
+### 2. 模板校正与保存
 
-- 一张商品照片；
-- 中文商品名；
-- 可选的英文商品名；
-- 最多 3 条商品卖点；
-- 可选的底部品牌口号、右上标签和徽章文字。
+解析结果进入三栏式校正页：
 
-### 输出
+- 左侧查看并调整图层顺序。
+- 中间拖动、缩放和修改 JSON 框，支持新增、删除和八方向缩放。
+- 右侧调整语义角色、X/Y/宽/高、透明度、字体、字号、对齐、颜色等属性。
 
-- 一张 1080×1440 的商品宣传海报；
-- 一份包含图片、文字和装饰元素的可编辑图层文档；
-- 一张高清 PNG 图片。
+保存后编译为可复用模板。模板不会保留原海报图片，只保留：
+
+- 结构化图层的归一化坐标；
+- 可替换文案字段；
+- 字体、字号、行高、字距和对齐方式；
+- 图层次序、透明度和旋转；
+- 参考海报主背景对应的纯色颜色。
+
+### 3. 使用动态模板生成海报
+
+在工作室中选择已保存模板并上传新商品后，系统会：
+
+1. 抠除商品背景；
+2. 调用 AI 生成匹配模板字段的文案；
+3. 按原 JSON 框替换商品和文字；
+4. 生成与模板风格协调的装饰素材；
+5. 输出可继续编辑的分层画布和高清预览。
+
+商品优先严格放入参考框。如果商品形状与原框差异较大，导致有效面积小于框面积的 `2/3`，系统会按商品真实比例放大到接近原框面积，但不超出原框或画布。
+
+### 4. 标题排版与字体选择
+
+标题长度限制为最多 9 个字，并固定按以下规则分行：
+
+| 字数 | 行数 |
+| --- | --- |
+| 1 / 2 / 3 | 1 / 1 / 1 |
+| 4 / 6 / 8 | 2 / 2 / 2 |
+| 9 | 3 |
+| 5 / 7 | 2 |
+
+标题遵循从左到右、从上到下的顺序，并保证下面任意一行不会比上一行更长。文字优先在不超出 JSON 框高度的前提下放大字号；只有两行时使用更宽松的行距。
+
+系统内置 17 套中英文字体，分为极简高级、花哨奢华、中国风、科技风、正式风等组。主标题会自动调用 `title_font_selector.py`：
+
+- 先根据模板风格、商品标题和语气选择候选字体组；
+- 再按真实标题框逐字体排版；
+- 选择能够保持最大有效字号且完整放入框内的字体。
+
+用户手动修改字体后，自动推荐不会覆盖人工选择。
+
+### 5. AI 装饰生成
+
+模板中的每个装饰槽位都必须有输出，包括：
+
+- 单一几何图形；
+- 真实物品素材；
+- 原海报对应位置的点缀或强调元素。
+
+当前自动生成链路直接使用图片模型，不依赖本地素材检索。为了避免模型把“装饰”理解成铁艺框、线稿或海报边框，生成阶段会：
+
+- 把目标主体放在提示词最前面；
+- 明确区分“真实物品”和“几何图形”；
+- 禁止文字、Logo、水印和多个主体；
+- 固定使用亮绿背景 `#00FF00`，禁止渐变、阴影和地面；
+- 用颜色键控去除背景，其中包括镂空和网眼内部的背景；
+- 用视觉模型检查生成结果是否真的是指定主体；
+- 语义不匹配时自动用更严格的提示重试一次；
+- 两次失败后使用按叶、枝、松果、石、花等语义生成的稳定兜底图形。
+
+每次生成的完整提示、尝试次数、视觉校验结果、失败原因和原始图片路径都会记录到任务目录下的 `decoration_plan.json`。
+
+### 6. 图层编辑与导出
+
+- 点击画布元素可连续选中。
+- 支持拖动、八方向缩放、辅助对齐线、图层拖动排序和图层折叠。
+- 支持撤销、重做、透明度、字体和文本样式调整。
+- 支持编辑和导出高清 PNG。
+
+## 二、页面入口
+
+| 页面 | 地址 | 用途 |
+| --- | --- | --- |
+| 首页 | `/` | 项目介绍和能力入口 |
+| 商品海报工作台 | `/studio` | 上传商品、生成、编辑和导出 |
+| 参考海报导入 | `/template-import` | 上传参考海报、校正解析结果并编译模板 |
+| 模板编辑 | `/template-editor/:templateId` | 修改已保存模板 |
 
 ## 三、技术架构
 
 ### 前端
 
-- Vue 3、TypeScript、Vite、Tailwind CSS；
-- 自研分图层海报编辑器；
-- 17 套中英文标题字体，覆盖极简、奢华、中国风、科技、正式和手写风格。
+- Vue 3、TypeScript、Vite；
+- Tailwind CSS；
+- Canvas 分层编辑器和模板校正画布；
+- Vue Router 页面路由；
+- 17 套中英文字体。
 
 ### 后端
 
-- Python、FastAPI、Pillow、rembg；
-- OpenAI 兼容 Chat Completions 接口。
+- Python、FastAPI、Pillow、NumPy；
+- `rembg` 自动抠图和透明背景处理；
+- `jieba` 中文分词和标题语义切分；
+- OpenAI 兼容的视觉、文本和图片生成接口。
 
-### AI 模块
+### 主要模块
 
-- 英文名生成：复用视觉推荐所配置的 AI 模型；只接收中文商品名，不上传图片。
-- 视觉推荐：同一 AI 模型根据商品图生成卖点和宣传文案。
-- 版式生成：根据 4 张参考海报的区域标注训练可解释的小样本统计模型，不是扩散模型微调。
-- 自动抠图：rembg。
+| 模块 | 作用 |
+| --- | --- |
+| `backend/poster_analyzer.py` | 视觉模型解析参考海报、规范坐标和文字样式 |
+| `backend/template_compiler.py` | 将校正后的解析结果编译为动态模板 |
+| `backend/template_instantiate.py` | 使用新商品和新文案实例化模板 |
+| `backend/template_store.py` | 模板保存、读取、校验和删除 |
+| `backend/template_copywriter.py` | 根据模板字段和商品信息生成动态文案 |
+| `backend/decoration_prompt.py` | 将模板槽位转成装饰语义提示 |
+| `backend/decoration_generator.py` | 图片生成、绿幕抠图、语义校验和原始素材保留 |
+| `backend/decoration_service.py` | 装饰重试、语义兜底和槽位填充 |
+| `backend/title_font_selector.py` | 主标题语义字体分组与框内适配 |
+| `backend/font_catalog.py` | 字体目录和字体文件解析 |
+| `backend/main.py` | 商品上传抠图入口 |
+| `backend/api.py` | FastAPI 接口、静态资源和后端渲染 |
 
 ## 四、目录结构
 
 ```text
 SmartMerch/
-├── src/                         Vue 前端源码
-│   ├── components/studio/       上传、文案、预览和图层编辑组件
-│   ├── composables/useStudio.ts 工作室状态与完整业务流程
-│   └── services/posterApi.ts    前后端请求封装
+├── src/
+│   ├── components/studio/       上传、编辑、图层面板和预览组件
+│   ├── composables/useStudio.ts 商品生成与编辑流程状态
+│   ├── pages/StudioPage.vue     商品海报工作台
+│   ├── pages/TemplateImportPage.vue
+│   ├── pages/TemplateEditorPage.vue
+│   ├── services/posterApi.ts    前后端 API 封装
+│   └── styles/fonts.css         字体声明
 ├── backend/
-│   ├── api.py                   FastAPI 接口、静态页面托管和 PNG 渲染
-│   ├── ai_copywriter.py         文本翻译、视觉推荐和按意见改写
-│   ├── learned_layout.py        学习版式的实例化和自适应配色
-│   ├── layout_engine.py         字体、画布和商品特征提取
-│   ├── train_layout_model.py    参考版式训练脚本
-│   ├── models/                  训练后的版式模型
-│   ├── training/                4 张参考海报及区域标注
-│   ├── API_CONTRACT.md          前后端接口字段说明
-│   ├── requirements.txt         Python 依赖
-│   ├── test_pipeline.py         后端完整流程测试
-│   └── test_title_layout.py     快速标题排版测试
-├── start-smartmerch.cmd         Windows 首次启动入口
+│   ├── api.py                   后端接口与静态页面服务
+│   ├── poster_analyzer.py       参考海报解析
+│   ├── template_compiler.py     模板编译
+│   ├── template_instantiate.py  模板实例化
+│   ├── template_store.py        模板持久化
+│   ├── template_copywriter.py   动态模板文案
+│   ├── decoration_*.py          装饰规划、生成、校验和兜底
+│   ├── title_font_selector.py   标题自动字体选择
+│   ├── font_catalog.py          字体目录
+│   ├── decorations/             带来源与许可证信息的素材库
+│   ├── training/                版式实验数据
+│   ├── tests                    后端回归测试
+│   └── API_CONTRACT.md          前后端字段约定
+├── docs/                        字体、素材和规划日志示例
+├── start-smartmerch.cmd         Windows 首次启动
+├── open-smartmerch.cmd          已安装后的快速启动
 ├── start.ps1                    安装、构建和启动脚本
-├── open-smartmerch.cmd          已完成安装后的快速启动入口
-├── package.json                 前端依赖和命令
-└── README.md                    本说明
+└── README.md
 ```
 
-## 五、运行环境
+运行时生成的图片、模板、作品和日志默认写入 `backend/generated/`，该目录不会提交到 Git。
 
-推荐环境：
+## 五、运行环境
 
 - Windows 10/11；
 - Git；
 - Node.js 20 或更高版本；
-- Python 3.11 至 3.14。
+- Python 3.11–3.14。
 
-启动脚本会优先使用 3.14、3.13、3.12 或 3.11；当前依赖组合已在 Python 3.14 上完成测试。
+## 六、一键启动
 
-## 六、新用户首次运行
-
-### 1. 获取代码
-
-```powershell
-git clone https://github.com/Jingwengao-max/SmartMerch.git
-cd SmartMerch
-```
-
-### 2. 不使用 AI，直接体验基础功能
+首次运行：
 
 ```powershell
 .\start-smartmerch.cmd
 ```
 
-脚本会安装依赖、构建网页并启动服务。程序会自动寻找空闲端口，终端显示类似：
+也可以双击：
 
 ```text
-SmartMerch preview: http://127.0.0.1:54321/studio
-Uvicorn running on http://127.0.0.1:54321
+启动海报工作室.bat
 ```
 
-如果浏览器没有自动打开，复制 `SmartMerch preview:` 后面的完整地址。使用期间不要关闭后端终端。首次处理普通照片时，rembg 可能需要联网下载抠图模型。
+脚本会自动：
 
-首次启动器会自动完成以下工作：
+1. 检查 Node.js 和 Python；
+2. 创建独立的 `.venv`；
+3. 安装前后端依赖；
+4. 构建前端；
+5. 询问是否配置 AI；
+6. 启动后端并打开工作室页面。
 
-1. 检查 Node.js 20+ 和 Python 3.11–3.14；
-2. 在项目根目录创建独立的 `.venv`，避免依赖某台电脑上的固定 Python 路径；
-3. 安装后端依赖并构建前端；
-4. 询问是否配置可选 AI 服务，并把配置保存到不会上传的本地 `.env`；
-5. 启动后端并自动打开工作室。
+完成首次安装后，可通过 `open-smartmerch.cmd` 快速启动。
 
-完成首次安装后，日常启动可直接双击 `open-smartmerch.cmd`，它会复用已有虚拟环境和前端构建结果。
-
-如果 Python 安装在自定义目录，可在启动前设置：
+如果 Python 不在默认位置：
 
 ```powershell
 $env:SMARTMERCH_PYTHON = "D:\Python312\python.exe"
 .\start-smartmerch.cmd
 ```
 
-## 七、配置 AI 后完整运行
+首次运行如遇普通照片抠图，`rembg` 可能下载分割模型。透明 PNG 不需要下载。
 
-API Key 不得写入源码或上传到 GitHub。项目根目录的 `.gitignore` 已忽略 `.env`。首次启动向导可生成该文件，启动器会把其中的配置只加载到当前后端进程；也可以继续使用启动终端中的环境变量。
+## 七、配置 AI
 
-只需配置一个支持图片输入和 Chat Completions 的 OpenAI 兼容模型。英文名生成与视觉文案推荐共用同一组接口、Key 和模型；英文名生成请求只发送中文商品名，不发送图片。
+真实密钥只能保存在本地 `.env` 或部署平台环境变量中。`.env` 已被 Git 忽略。
 
-```powershell
-cd "C:\你的路径\SmartMerch"
+最小视觉配置：
 
-# 统一 AI 模型：必须支持图片输入
-$env:AI_API_URL = "https://maas.qianwenaiapi.com/compatible-mode/v1"
-$env:AI_API_KEY = Read-Host "粘贴 AI 平台的完整 API Key"
-$env:AI_MODEL = "qwen3-vl-plus"
+```text
+AI_API_URL=https://example.com/v1
+AI_API_KEY=replace-with-your-key
+AI_MODEL=qwen3-vl-plus
 ```
 
-确认配置已经进入当前 PowerShell：
+可用变量：
 
-```powershell
-Write-Host "视觉接口：" $env:AI_API_URL
-Write-Host "视觉模型：" $env:AI_MODEL
-Write-Host "视觉 Key 长度：" $env:AI_API_KEY.Length
-```
+| 变量 | 用途 |
+| --- | --- |
+| `AI_API_URL` / `AI_API_KEY` / `AI_MODEL` | 视觉解析、文案生成和素材语义校验 |
+| `AI_TEXT_MODEL` | 可选的纯文本规划模型 |
+| `AI_IMAGE_API_URL` / `AI_IMAGE_API_KEY` / `AI_IMAGE_MODEL` | 装饰图片生成 |
+| `AI_IMAGE_API_FORMAT` | `openai` 或 `dashscope` |
+| `AI_IMAGE_MIN_EDGE` / `AI_IMAGE_MAX_EDGE` | 生成图片尺寸范围 |
 
-Key 长度应大于 10。配置和启动必须在同一个 PowerShell 窗口中完成。
-
-构建并启动：
-
-```powershell
-npm install
-npm run build
-py -m pip install -r backend\requirements.txt
-cd backend
-py api.py
-```
-
-后端会自动选择空闲端口并打开工作室页面。访问 `/api/health` 可以检查模型配置状态，正确结果应包含：
-
-```json
-{
-  "status": "ok",
-  "copywriterAi": true,
-  "aiModel": "视觉模型名称"
-}
-```
+如果未配置图片生成，装饰槽位仍会使用程序化语义兜底，不会留空。
 
 ## 八、开发模式
 
-后端终端：
+后端：
 
 ```powershell
 cd backend
@@ -188,100 +245,49 @@ py -m pip install -r requirements.txt
 py -m uvicorn api:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-前端终端：
+前端：
 
 ```powershell
 npm install
 npm run dev
 ```
 
-访问 `http://127.0.0.1:5173/studio`。开发环境默认调用 `http://127.0.0.1:8000`。需要修改时，在项目根目录创建 `.env.local`：
+默认访问：
 
 ```text
-VITE_API_BASE_URL=http://你的后端地址:端口
+http://127.0.0.1:5173/
+```
+
+FastAPI 接口文档：
+
+```text
+http://127.0.0.1:8000/docs
 ```
 
 ## 九、主要接口
 
 | 方法 | 地址 | 用途 |
 | --- | --- | --- |
-| GET | `/api/health` | 检查后端、模型与版式状态 |
-| POST | `/api/cutout` | 上传商品图并自动抠图 |
-| POST | `/api/translate` | 使用统一 AI 模型生成英文商品名 |
-| POST | `/api/copy` | 使用视觉模型生成宣传文案建议 |
-| POST | `/api/copy/refine` | 根据用户意见修改一组文案 |
-| POST | `/api/generate` | 生成海报和分层文档 |
+| GET | `/api/health` | 后端、AI 和运行状态 |
+| GET | `/api/fonts` | 获取字体目录 |
+| POST | `/api/cutout` | 商品图抠图 |
+| POST | `/api/copy` | 生成文案建议 |
+| POST | `/api/copy/refine` | 按意见改写文案 |
+| POST | `/api/templates/analyze-reference` | AI 解析参考海报 |
+| POST | `/api/templates/compile` | 将校正结果编译成模板 |
+| POST | `/api/templates` | 保存模板 |
+| GET | `/api/templates` | 获取模板列表 |
+| GET | `/api/templates/{id}` | 读取模板详情 |
+| PUT | `/api/templates/{id}` | 更新模板 |
+| POST | `/api/templates/{id}/generate` | 使用动态模板生成作品 |
+| POST | `/api/templates/{id}/copy` | 使用模板字段生成文案 |
+| POST | `/api/templates/{id}/copy/refine` | 重写模板文案 |
+| POST | `/api/templates/{id}/instantiate` | 实例化已有模板 |
 | POST | `/api/render` | 将分层文档导出为 PNG |
-| POST | `/api/feedback` | 保存用户选择反馈 |
 
-详细字段见 [`backend/API_CONTRACT.md`](backend/API_CONTRACT.md)。启动后也可以访问 `/docs` 查看 FastAPI 自动接口文档。
+字段定义见 [`backend/API_CONTRACT.md`](backend/API_CONTRACT.md)。
 
-## 十、Railway + Supabase 部署
-
-仓库包含 `Dockerfile` 与 `railway.toml`，Railway 会构建前端、安装 Python
-后端、预下载 `rembg` 的 U2Net 模型，并通过平台提供的 `PORT` 对外服务。
-
-### 1. 创建 Supabase 数据表
-
-在 Supabase 项目的 SQL Editor 中执行：
-
-```text
-supabase/migrations/001_initial.sql
-```
-
-该迁移创建 `generation_jobs` 与 `feedback` 表并启用 RLS。浏览器没有直接写入
-权限；FastAPI 使用仅保存在服务端的 Secret Key 写入。
-
-### 2. 配置 Railway
-
-从 GitHub 仓库创建 Railway 服务后，在 Variables 中配置：
-
-```text
-AI_API_URL=视觉模型兼容接口地址
-AI_API_KEY=视觉模型密钥
-AI_MODEL=qwen3-vl-plus
-SUPABASE_URL=https://你的项目.supabase.co
-SUPABASE_SECRET_KEY=仅服务端使用的sb_secret密钥
-SMARTMERCH_RUNTIME_DIR=/data
-```
-
-不要手动设置 `PORT`，Railway 会自动提供。变量示例见
-`.env.production.example`，真实密钥不得提交到 GitHub。
-
-### 3. 添加持久卷
-
-为 Railway 服务添加 Volume，挂载路径设置为：
-
-```text
-/data
-```
-
-第一版使用该目录保存原图、抠图和生成海报，Supabase 保存任务元数据与反馈。
-没有配置 Supabase 时，本地和云端海报功能仍可运行，但健康检查中的
-`database` 会显示 `false`。
-
-部署成功后检查：
-
-```text
-https://你的Railway域名/api/health
-```
-
-应返回 `status: "ok"`；配置 Supabase 后还应返回 `database: true`。
-
-## 十一、海报版式模型
-
-当前参考版式来自 4 张烘焙商品海报：蓝莓乳酪贝果、海盐焦糖可露丽、开心果可颂和草莓奶油丹麦。
-
-训练数据位于 `backend/training/`，训练结果位于 `backend/models/bakery_editorial_layout.json`。重新训练：
-
-```powershell
-cd backend
-py train_layout_model.py
-```
-
-4 张样本不足以可靠微调大型生成模型，因此当前使用归一化区域坐标、颜色角色和商品特征构建可解释的版式先验。后续增加海报样本和区域标注后可以重新训练，无需重写主生成流程。
-
-## 十二、测试与构建
+## 十、测试与构建
 
 ```powershell
 # 前端类型检查
@@ -290,61 +296,56 @@ npm run typecheck
 # 前端正式构建
 npm run build
 
-# 只测试标题分行、字号和横向铺满
+# 标题快速测试
 npm run test:title
 
-# 后端测试
+# 模板、装饰和字体测试
+npm run test:templates
+
+# 完整后端测试
 py -m unittest discover -s backend -p "test*.py" -v
 ```
 
-当前测试覆盖透明图片处理、学习版式、模板适配、质量检测和视觉文案字段约束。可选的 poster-design 本地素材库未放入 `vendor` 时，对应测试会跳过。
+测试覆盖：
 
-## 十三、常见问题
+- 解析框坐标和文字样式；
+- 模板编译、持久化和实例化；
+- 商品框内缩放与面积适配；
+- 标题分行、字号和字体选择；
+- 装饰绿幕抠图、镂空、细线和小物件；
+- 生成素材语义校验与重试；
+- API 字段和渲染文档兼容性。
 
-### `尚未配置视觉AI`
+如果本地未放入可选的 `vendor/poster-design`，对应测试会自动跳过。
 
-当前后端进程没有读到 `AI_API_URL` 或 `AI_API_KEY`。没有视觉模型时可以人工填写卖点继续生成。
+## 十一、数据和隐私
 
-### `HTTP 401 invalid_api_key`
+- `backend/generated/` 保存运行时的原图、抠图、模板、素材和预览，不进入 Git。
+- 参考海报原图不会继续作为模板背景使用，模板只保留纯色背景和结构数据。
+- 原始商品图、参考海报和生成结果会发送给所配置的 AI 服务，请使用有权处理的数据。
+- AI 生成的文案、边框和装饰必须人工核对，不要虚构品牌、规格、材质、价格或功效。
+- 图片生成失败时保留的 `raw_*.png` 只用于排查抠图和语义问题。
 
-接口已经连接成功，但 API Key 无效或与平台不匹配。不同平台的 Key 不能混用；页面显示为 `****xxxx` 的脱敏字符串也不能作为完整 Key。
+## 十二、字体与素材许可
 
-### 页面拒绝连接或端口被占用
+- 字体清单和来源见 [`backend/FONT_LICENSES.md`](backend/FONT_LICENSES.md)。
+- 真实装饰素材的来源、许可证和原始链接见 [`backend/decorations/README.md`](backend/decorations/README.md)。
+- 字体“可免费商用”不等于可以随应用重新分发，正式部署前需要核对每款字体的嵌入和再分发许可。
+- 可选的 `poster-design` 源码遵循其自身许可证；当前项目默认不提交该第三方源码。
 
-直接运行 `py backend/api.py` 时，程序会自动选择当前空闲端口。请使用终端中最新显示的 `SmartMerch preview:` 地址，不要继续访问旧端口。
+## 十三、当前限制
 
-### 自动抠图失败
+- AI 对参考海报的首次解析仍需人工校正，尤其是重叠文字、低对比度和复杂装饰。
+- 当前文字检测和商品检测仍以视觉模型为主，尚未接入独立 OCR 检测链路。
+- 大多数内置中文字体覆盖常用简体字，生僻字可能需要字体回退。
+- 装饰图片生成依赖外部模型；图片模型不稳定时会使用程序化语义兜底。
+- 纯手绘、严重遮挡或极低分辨率的参考海报可能需要重新上传更清晰的版本。
 
-建议使用 Python 3.11–3.14，并重新安装：
+## 十四、后续方向
 
-```powershell
-py -m pip install --upgrade "rembg[cpu]" pillow
-```
-
-### 英文名生成和 AI 推荐的区别
-
-- 英文名生成只发送中文商品名，不发送商品图片。
-- AI 推荐会发送商品图片给同一个 AI 模型。
-- 两项结果都只是建议，用户可以继续修改。
-
-## 十四、安全与上传说明
-
-- 不要提交真实 API Key。
-- 不要把 Key 写入 README、源码或截图。
-- `backend/generated/`、运行日志、模型缓存、用户反馈和第三方 `vendor/poster-design` 默认不上传。
-- 视觉模型生成的商品属性和宣传文案必须人工核对，不得虚构品牌、容量、材质、价格或功效。
-- 如果希望普通用户免配置 API，需要部署统一后端，并把密钥保存在服务器环境变量中，而不是放进前端代码。
-
-## 十五、后续可扩展方向
-
-- 增加更多行业和风格的版式训练样本；
-- 为不同商品类别训练版式选择器；
-- 增加模板检索与推荐；
-- 增加账号、项目保存和历史作品；
-- 部署统一后端，让体验者无需配置 API；
-- 建立海报美学、信息完整性和商品一致性评价指标；
-- 将用户选择与人工修改记录用于后续排序模型训练。
-
-## 十六、项目定位
-
-本项目重点不是单纯调用文生图模型，而是将图像处理、多模态理解、文本生成、可解释版式学习、前后端工程和可编辑输出组合为一套完整应用，适合作为程序设计综合实验项目，并可继续包装为软件类或人工智能应用类竞赛作品。
+- 接入 OCR 和专用目标检测，提高参考海报文字与商品框精度；
+- 建立可检索、可审核的装饰素材库；
+- 增加模板版本、标签和推荐；
+- 扩展行业版式和海报质量评价指标；
+- 支持账号、项目历史和云端作品管理；
+- 根据用户修改记录优化模板检索和字体推荐。
