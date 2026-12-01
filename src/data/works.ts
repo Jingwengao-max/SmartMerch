@@ -67,15 +67,4 @@ export const works: Work[] = [
     ratio: '4 / 5',
     caption: '简约水杯 · 简约风',
   },
-  {
-    id: 6,
-    title: '植萃精华',
-    en: 'Botanical',
-    style: '科技',
-    bg: '#4e5c46',
-    fg: '#f6f3ec',
-    shape: 'tube',
-    ratio: '3 / 4',
-    caption: '植萃精华 · 科技风',
-  },
 ]

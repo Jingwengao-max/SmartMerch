@@ -232,6 +232,43 @@ STYLE_SPECS: dict[str, dict] = {
             "slogan": "好味层层展开", "feature": "真材实料、风味浓郁",            "footer": "QUALITY INGREDIENTS · MADE WITH CARE",
         },
     },
+    "literary": {
+        "label": "文艺",
+        "templateId": "literary-minimal-zine-v1",
+        "productNameField": "theme",
+        "fields": [
+            {
+                "key": "theme", "id": "theme", "role": "theme",
+                "label": "商品主题", "kind": "text", "regions": [],
+                "generated": True, "maxChars": 40,
+                "hint": "2 至 40 字，从商品特征提炼一个具体主题",
+            },
+            {
+                "key": "phrase", "id": "phrase", "role": "phrase",
+                "label": "海报短句", "kind": "text", "regions": [],
+                "generated": True, "maxChars": 24,
+                "hint": "2 至 24 字，像日记片段或私人句子，不使用促销口吻",
+            },
+            {
+                "key": "note", "id": "note", "role": "note",
+                "label": "微文字", "kind": "text", "regions": [],
+                "generated": True, "maxChars": 70,
+                "hint": "10 至 70 字，描述一个可见细节或使用瞬间",
+            },
+            {
+                "key": "mood", "id": "mood", "role": "mood",
+                "label": "情绪方向", "kind": "text", "regions": [],
+                "generated": True, "maxChars": 30,
+                "hint": "2 至 30 字，如安静、夏日、孤独、午后或记忆",
+            },
+        ],
+        "defaults": {
+            "theme": "日常物件的短暂停留",
+            "phrase": "A QUIET OBJECT",
+            "note": "记录商品在日常光线中的形态、颜色与一个短暂瞬间。",
+            "mood": "安静、诗性、像私人日记",
+        },
+    },
 }
 
 

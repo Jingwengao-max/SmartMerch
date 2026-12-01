@@ -58,8 +58,12 @@ export const styles: Style[] = [
     desc: '复古杂志排版、斜切构图与商品轮廓纹样',
     available: true, bg: '#f7f0df', fg: '#6f2416',
   },
+  {
+    key: 'literary', name: '文艺', en: 'Literary',
+    desc: '高留白、纸感扫描与诗性微编辑',
+    available: true, bg: '#f1eadb', fg: '#303030',
+  },
   { key: 'festive', name: '节日', en: 'Festive', desc: '喜庆、热闹、有氛围', available: false, bg: '#c08b62', fg: '#fff8ee' },
-  { key: 'tech', name: '科技', en: 'Tech', desc: '简洁、未来、理性', available: false, bg: '#4e5c46', fg: '#f6f3ec' },
 ]
 
 export const genSteps = ['识别商品主体', '寻找视觉方向', '生成场景', '完成排版']

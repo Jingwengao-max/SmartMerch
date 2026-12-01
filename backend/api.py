@@ -41,6 +41,11 @@ from learned_layout import (
     retro_palette,
 )
 from main import cutout
+from literary_zine import (
+    configured as literary_ai_configured,
+    generate as generate_literary_zine,
+    layered_elements as literary_layered_elements,
+)
 from poster_design_adapter import normalize_template
 from poster_design_source import (
     STATIC_DIR as POSTER_DESIGN_STATIC_DIR,
@@ -429,9 +434,11 @@ def health():
         "status": "ok",
         "copywriterAi": ai_configured(),
         "imageGeneration": image_generation_configured(),
+        "literaryImageAi": literary_ai_configured(),
         "database": cloud_persistence_configured(),
         "runtimeDirectory": str(RUNTIME_DIR),
         "aiModel": os.getenv("AI_MODEL", "qwen3-vl-plus"),
+        "imageModel": os.getenv("IMAGE_MODEL", "gpt-image-1"),
         "posterDesign": poster_design_available(),
         "layoutModel": layout_model["modelType"],
         "layoutModelVersion": layout_model["modelVersion"],
@@ -760,6 +767,42 @@ async def generate(
         product = cutout(source, product_path)
         features = extract_product_features(product)
         mean = tuple(features["mean_rgb"])
+        if style == "literary":
+            literary_path = job_dir / "literary_zine.jpg"
+            try:
+                literary = generate_literary_zine(literary_path, copy_data, mean)
+            except RuntimeError as error:
+                raise HTTPException(503, str(error)) from error
+            literary_url = _public(literary_path)
+            product_name = str(copy_data.get("theme") or copy_data.get("name") or "文艺刊物海报")
+            document = {
+                "id": f"{job_id}_literary",
+                "name": "文艺 · 极简刊物",
+                "productName": product_name,
+                "templateId": "literary-minimal-zine-v1",
+                "backgroundProvider": "layered-literary-zine",
+                "generationPrompt": literary["prompt"],
+                "designRecipe": literary["recipe"],
+                "qualityGate": literary["quality"],
+                "canvas": {"width": 1080, "height": 1800, "backgroundColor": "#f1eadb"},
+                "elements": literary_layered_elements(
+                    literary_url, _public(product_path), product.size, literary["recipe"],
+                ),
+            }
+            preview_path = job_dir / "literary_preview.jpg"
+            _render(document).save(preview_path, quality=94)
+            document["previewUrl"] = _public(preview_path)
+            save_job({
+                "job_id": job_id, "status": "complete", "style": style,
+                "image_name": image.filename or "product.png", "product_features": features,
+                "candidate_count": 1, "document": [document],
+            })
+            return {
+                "jobId": job_id,
+                "input": {"style": style, "copy": copy_data},
+                "productFeatures": features,
+                "candidates": [document],
+            }
         try:
             style_models = load_models_for(style)
         except ValueError as error:
