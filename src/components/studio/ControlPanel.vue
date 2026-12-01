@@ -8,8 +8,12 @@ const {
   step,
   steps,
   styles,
+  dynamicTemplates,
+  loadingTemplates,
+  isDynamicTemplate,
   selectedStyle,
   selectStyle,
+  selectDynamicTemplate,
   genSteps,
   canNext,
   next,
@@ -111,6 +115,55 @@ function onPick(e: Event) {
             {{ item.available ? item.en : '即将导入' }}
           </span>
         </button>
+
+        <div class="border-t border-warm-300 pt-5">
+          <div class="flex items-center justify-between">
+            <div>
+              <p class="font-display text-lg">我的模板</p>
+              <p class="mt-1 text-xs text-ink-faint">从参考海报解析并保存的动态模板</p>
+            </div>
+            <span class="font-mono text-[10px] text-ink-faint">{{ dynamicTemplates.length }}</span>
+          </div>
+          <p v-if="loadingTemplates" class="mt-3 text-xs text-ink-faint">正在加载模板…</p>
+          <p v-else-if="!dynamicTemplates.length" class="mt-3 text-xs text-ink-faint">
+            还没有动态模板，请先从“解析参考海报”入口创建。
+          </p>
+          <div v-else class="mt-3 space-y-2">
+            <div
+              v-for="item in dynamicTemplates"
+              :key="item.templateId"
+              class="flex items-stretch gap-2"
+            >
+              <button
+                type="button"
+                class="flex flex-1 items-start justify-between gap-3 border px-4 py-3 text-left transition-colors hover:border-ink/50"
+                :class="state.dynamicTemplate?.templateId === item.templateId ? 'border-ink bg-warm-100' : 'border-warm-300'"
+                @click="selectDynamicTemplate(item.templateId)"
+              >
+                <span class="min-w-0">
+                  <span class="block truncate font-display text-lg">{{ item.name }}</span>
+                  <span class="mt-1 block text-xs text-ink-faint">
+                    {{ item.layerCount }} 图层 · {{ item.fieldCount }} 字段
+                  </span>
+                </span>
+                <span
+                  class="mt-1 h-5 w-5 shrink-0 rounded-full border border-black/10"
+                  :style="{ background: item.backgroundColor || '#f5f5f5' }"
+                  :title="item.backgroundColor || '纯色背景'"
+                ></span>
+              </button>
+              <RouterLink
+                :to="`/template-editor/${item.templateId}`"
+                class="flex items-center border border-warm-300 px-3 text-xs hover:border-ink"
+              >
+                编辑
+              </RouterLink>
+            </div>
+          </div>
+          <RouterLink to="/template-import" class="btn-link mt-4 inline-flex text-xs">
+            解析新的参考海报 →
+          </RouterLink>
+        </div>
         <p v-if="selectedStyle" class="text-xs text-ink-faint">当前选择：{{ selectedStyle.name }}</p>
       </div>
 
@@ -128,6 +181,9 @@ function onPick(e: Event) {
             @click="generateCopySuggestions()"
           >{{ state.analyzing ? '推荐中…' : 'AI 推荐' }}</button>
         </div>
+        <p v-if="isDynamicTemplate" class="text-xs text-ink-faint">
+          AI 会按当前动态模板的字段生成文案，仍可手动修改。
+        </p>
         <p v-if="state.aiWarning" class="text-xs leading-relaxed text-red-700">{{ state.aiWarning }}</p>
         <div v-if="state.copywriting.length" class="space-y-3">
           <p class="text-sm text-ink-soft">AI 文案建议（可逐条提意见，或一键应用）</p>
@@ -150,7 +206,7 @@ function onPick(e: Event) {
             <div class="flex items-center justify-between gap-3">
               <p class="font-display text-lg leading-snug">{{ field.label }}</p>
               <button
-                v-if="field.key === 'title' && state.fields.some((item) => item.key === 'subtitle')"
+                v-if="!isDynamicTemplate && field.key === 'title' && state.fields.some((item) => item.key === 'subtitle')"
                 type="button"
                 class="text-xs text-sage disabled:opacity-40"
                 :disabled="state.translating || !textValue('subtitle').trim()"

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { FONT_OPTIONS } from '@/data/fonts'
+import { FONT_GROUPS } from '@/data/fonts'
 import {
   analyzeReferencePoster,
   assetUrl,
@@ -59,6 +59,12 @@ const orderedObservations = computed(() => analysis.value
   ? [...analysis.value.observations].sort((a, b) => (b.zIndex || 0) - (a.zIndex || 0))
   : [])
 const selectedFontId = computed(() => String(selected.value?.style?.fontId || 'sans'))
+const backgroundColor = computed(() => {
+  const palette = Array.isArray(analysis.value?.style?.palette)
+    ? analysis.value.style.palette
+    : []
+  return String(analysis.value?.background?.color || palette[0] || '#f5f5f5')
+})
 
 function replaceLocalPreview(url: string) {
   if (localPreview.value.startsWith('blob:')) URL.revokeObjectURL(localPreview.value)
@@ -72,6 +78,40 @@ function normalizeObservations() {
     observation.opacity = Number(observation.opacity ?? 1)
     observation.style = observation.style || {}
   })
+  const palette = Array.isArray(analysis.value.style?.palette)
+    ? analysis.value.style.palette
+    : []
+  analysis.value.background = {
+    ...(analysis.value.background || {}),
+    mode: 'solid',
+    color: String(analysis.value.background?.color || palette[0] || '#f5f5f5'),
+  }
+}
+
+function updateBackgroundColor(color: string) {
+  if (!analysis.value) return
+  analysis.value.background = {
+    ...(analysis.value.background || {}),
+    mode: 'solid',
+    color,
+  }
+  saveAnalysis()
+}
+
+async function pickBackgroundColor() {
+  const EyeDropperClass = (window as typeof window & {
+    EyeDropper?: new () => { open: () => Promise<{ sRGBHex: string }> }
+  }).EyeDropper
+  if (!EyeDropperClass) {
+    error.value = '当前浏览器不支持屏幕吸管，请使用颜色选择器。'
+    return
+  }
+  try {
+    const result = await new EyeDropperClass().open()
+    updateBackgroundColor(result.sRGBHex)
+  } catch {
+    // User cancelled the native picker.
+  }
 }
 
 function restoreAnalysis() {
@@ -144,6 +184,17 @@ function updateRole(id: string, role: string) {
   const target = analysis.value?.observations.find((item) => item.id === id)
   if (target) {
     target.roleCandidate = role
+    if (role === 'decoration' && !target.importance) {
+      target.importance = 'secondary'
+    }
+    saveAnalysis()
+  }
+}
+
+function updateImportance(id: string, importance: 'primary' | 'secondary') {
+  const target = analysis.value?.observations.find((item) => item.id === id)
+  if (target) {
+    target.importance = importance
     saveAnalysis()
   }
 }
@@ -164,11 +215,14 @@ function addObservation(type: 'text' | 'image') {
         rotation: 0,
         zIndex: highestZ + 1,
         opacity: 1,
+        description: '',
         confidence: 1,
         reviewRequired: false,
         style: {
           fontId: 'sans',
           fontSize: 40,
+          referenceFontSize: 40,
+          fontSizeSource: 'template',
           fontWeight: 700,
           color: '#222222',
           textAlign: 'left',
@@ -178,6 +232,8 @@ function addObservation(type: 'text' | 'image') {
         id,
         type: 'image',
         roleCandidate: 'decoration',
+        description: '',
+        importance: 'secondary',
         text: '',
         bbox: [0.2, 0.2, 0.3, 0.3],
         rotation: 0,
@@ -215,6 +271,8 @@ function updateType(id: string, type: PosterObservation['type']) {
       item.style = {
         fontId: 'sans',
         fontSize: 40,
+        referenceFontSize: 40,
+        fontSizeSource: 'template',
         fontWeight: 700,
         color: '#222222',
         textAlign: 'left',
@@ -259,6 +317,13 @@ function updateStyle(id: string, key: TextStyleKey, value: string | number) {
     item.style[key] = key === 'fontSize' || key === 'fontWeight'
       ? Number(value)
       : value
+    if (key === 'fontId') {
+      item.style.fontSelection = 'manual'
+    }
+    if (key === 'fontSize') {
+      item.style.referenceFontSize = Number(value)
+      item.style.fontSizeSource = 'template'
+    }
   })
 }
 
@@ -361,11 +426,6 @@ function dropLayer(event: DragEvent, targetId: string) {
   saveAnalysis()
 }
 
-async function copyGenerationPrompt() {
-  const prompt = analysis.value?.generationPrompt?.trim()
-  if (prompt) await navigator.clipboard.writeText(prompt)
-}
-
 async function compileTemplate() {
   if (!analysis.value || compiling.value) return
   compiling.value = true
@@ -422,6 +482,24 @@ onBeforeUnmount(() => {
           </button>
           <p v-if="error" class="mt-2 text-xs text-red-700">{{ error }}</p>
           <p v-if="savedMessage" class="mt-2 text-xs text-sage">{{ savedMessage }}</p>
+        </section>
+
+        <section v-if="analysis" class="border border-warm-300 bg-paper p-4">
+          <p class="font-mono text-[10px] tracking-[0.16em] text-ink-faint">BACKGROUND</p>
+          <h2 class="mt-1 font-display text-xl">模板背景</h2>
+          <p class="mt-1 text-xs text-ink-faint">
+            生成作品不再使用参考海报原图，只复用这张纯色背景。
+          </p>
+          <div class="mt-3 flex items-center gap-2">
+            <input
+              class="h-10 w-14 cursor-pointer"
+              type="color"
+              :value="backgroundColor"
+              @input="updateBackgroundColor(($event.target as HTMLInputElement).value)"
+            />
+            <span class="font-mono text-xs text-ink-soft">{{ backgroundColor }}</span>
+            <button class="btn-rect ml-auto px-3 py-1 text-xs" @click="pickBackgroundColor">吸色</button>
+          </div>
         </section>
 
         <section v-if="analysis" class="border border-warm-300 bg-paper p-4">
@@ -488,10 +566,10 @@ onBeforeUnmount(() => {
             </button>
             <RouterLink
               v-if="template && savedTemplates.length"
-              :to="{ path: '/template-generate', query: { template: template.templateId } }"
+              :to="{ path: '/studio', query: { template: template.templateId } }"
               class="btn-cta mt-3 flex w-full justify-center text-base"
             >
-              使用此模板生成商品海报
+              使用此模板继续生成
             </RouterLink>
           </div>
         </section>
@@ -537,22 +615,6 @@ onBeforeUnmount(() => {
         <div v-else class="flex min-h-[520px] items-center justify-center border border-dashed border-warm-300 text-sm text-ink-faint">
           请选择一张参考海报
         </div>
-
-        <section v-if="analysis" class="border border-warm-300 bg-paper p-4">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <p class="font-mono text-[10px] tracking-[0.16em] text-ink-faint">AI VISUAL PROMPT</p>
-              <h2 class="mt-1 font-display text-xl">图像生成提示词</h2>
-            </div>
-            <button class="btn-rect px-3 py-1 text-xs" @click="copyGenerationPrompt">复制提示词</button>
-          </div>
-          <textarea
-            v-model="analysis.generationPrompt"
-            class="field-textarea mt-3 min-h-28 border border-warm-300 p-3 text-sm"
-            maxlength="2000"
-            @change="saveAnalysis"
-          ></textarea>
-        </section>
 
         <div v-if="template" class="border border-sage bg-sage/5 p-4">
           <p class="font-mono text-[10px] tracking-[0.16em] text-sage">TEMPLATE READY</p>
@@ -604,6 +666,17 @@ onBeforeUnmount(() => {
                 <option v-for="role in roleOptions" :key="role" :value="role">{{ role }}</option>
               </select>
             </label>
+            <label v-if="selected.roleCandidate === 'decoration'" class="block text-xs text-ink-soft">
+              装饰主次
+              <select
+                class="field-input mt-1"
+                :value="selected.importance || 'secondary'"
+                @change="updateImportance(selected.id, ($event.target as HTMLSelectElement).value as 'primary' | 'secondary')"
+              >
+                <option value="primary">主装饰</option>
+                <option value="secondary">次装饰</option>
+              </select>
+            </label>
             <label v-if="selected.type === 'text'" class="block text-xs text-ink-soft">
               文字内容
               <textarea
@@ -650,10 +723,21 @@ onBeforeUnmount(() => {
             <template v-if="selected.type === 'text'">
               <div class="border-t border-warm-300 pt-3">
                 <p class="font-display text-lg">文字样式</p>
+                <p
+                  v-if="selected.style?.fontSizeSource === 'estimated-from-bbox'
+                    || selected.style?.fontSizeSource === 'vision-clamped-to-bbox'"
+                  class="mt-2 text-[11px] leading-relaxed text-amber-700"
+                >
+                  当前字号已根据 JSON 框高校正；可在下方手动微调，生成时会优先沿用该字号。
+                </p>
                 <label class="mt-2 block text-xs text-ink-soft">
                   字体
                   <select class="field-input mt-1" :value="selectedFontId" @change="updateStyle(selected.id, 'fontId', ($event.target as HTMLSelectElement).value)">
-                    <option v-for="font in FONT_OPTIONS" :key="font.id" :value="font.id">{{ font.label }}</option>
+                    <optgroup v-for="group in FONT_GROUPS" :key="group.id" :label="group.label">
+                      <option v-for="font in group.fonts" :key="`${group.id}-${font.id}`" :value="font.id">
+                        {{ font.label }} · {{ font.description }}
+                      </option>
+                    </optgroup>
                   </select>
                 </label>
                 <div class="mt-2 grid grid-cols-2 gap-2">

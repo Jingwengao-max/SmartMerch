@@ -1,10 +1,17 @@
 import unittest
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
-from poster_analyzer import _normalize_bbox, _normalize_text_style, _prepare_vision_image
+from poster_analyzer import (
+    analyze_reference,
+    _edge_background_color,
+    _normalize_bbox,
+    _normalize_text_style,
+    _prepare_vision_image,
+)
 
 
 class PosterAnalyzerTests(unittest.TestCase):
@@ -45,6 +52,8 @@ class PosterAnalyzerTests(unittest.TestCase):
         }, [0.1, 0.2, 0.5, 0.1], 1440)
         self.assertEqual(style["fontId"], "serif")
         self.assertEqual(style["fontSize"], 72)
+        self.assertEqual(style["referenceFontSize"], 72)
+        self.assertEqual(style["fontSizeSource"], "vision")
         self.assertEqual(style["fontWeight"], 900)
         self.assertEqual(style["color"], "#c64c22")
         self.assertEqual(style["textAlign"], "center")
@@ -62,6 +71,83 @@ class PosterAnalyzerTests(unittest.TestCase):
             finally:
                 vision_path.unlink(missing_ok=True)
             self.assertTrue(source.is_file())
+
+    def test_decoration_ids_and_descriptions_are_semantic_neutral(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "poster.png"
+            Image.new("RGB", (630, 930), (248, 235, 201)).save(source)
+            raw = {
+                "style": {
+                    "adjectives": ["清新", "明快", "自然", "轻盈", "年轻"],
+                    "category": "清新",
+                    "palette": ["#008000", "#90EE90", "#F5F5DC"],
+                    "tone": "清爽",
+                },
+                "background": {"color": "#f8ebc9", "description": ""},
+                "generationPrompt": "",
+                "decorations": [
+                    {"id": "deco-star", "function": "强调", "kind": "几何图形"},
+                    {"id": "deco-mint", "function": "点缀", "kind": "真实物品"},
+                ],
+                "observations": [
+                    {
+                        "id": "title",
+                        "type": "text",
+                        "roleCandidate": "title",
+                        "text": "气泡青柠",
+                        "bbox": {"left": 0.06, "top": 0.09, "right": 0.9, "bottom": 0.3},
+                    },
+                    {
+                        "id": "product",
+                        "type": "image",
+                        "roleCandidate": "product",
+                        "text": "",
+                        "bbox": {"left": 0.3, "top": 0.35, "right": 0.7, "bottom": 0.85},
+                    },
+                    {
+                        "id": "deco-star",
+                        "type": "image",
+                        "roleCandidate": "decoration",
+                        "description": "绿色星形",
+                        "bbox": {"left": 0.35, "top": 0.01, "right": 0.65, "bottom": 0.06},
+                    },
+                    {
+                        "id": "deco-mint",
+                        "type": "image",
+                        "roleCandidate": "decoration",
+                        "description": "新鲜薄荷叶",
+                        "bbox": {"left": 0.72, "top": 0.7, "right": 0.85, "bottom": 0.85},
+                    },
+                ],
+            }
+            with patch("poster_analyzer.ai_configured", return_value=True), \
+                    patch("poster_analyzer._call_vision", return_value=raw):
+                analysis = analyze_reference(source)
+        decoration_ids = [
+            item["id"] for item in analysis["observations"]
+            if item["roleCandidate"] == "decoration"
+        ]
+        self.assertEqual(decoration_ids, ["decoration_1", "decoration_2"])
+        self.assertEqual(
+            [item["id"] for item in analysis["decorations"]],
+            ["decoration_1", "decoration_2"],
+        )
+        self.assertTrue(all(
+            item["description"] == ""
+            for item in analysis["observations"]
+            if item["roleCandidate"] == "decoration"
+        ))
+
+    def test_estimates_background_from_border_pixels(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "poster.png"
+            image = Image.new("RGB", (160, 200), (246, 239, 218))
+            for y in range(55, 145):
+                for x in range(35, 125):
+                    image.putpixel((x, y), (28, 28, 28))
+            image.save(source)
+            color = _edge_background_color(source)
+            self.assertEqual(color, "#f6efda")
 
 
 if __name__ == "__main__":

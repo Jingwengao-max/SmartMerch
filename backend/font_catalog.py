@@ -7,12 +7,17 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parent
-FONTSOURCE_ROOT = ROOT.parent / "node_modules" / "@fontsource"
+NODE_MODULES_ROOT = ROOT.parent / "node_modules"
+FONTSOURCE_ROOT = NODE_MODULES_ROOT / "@fontsource"
 DEFAULT_FONT = "wenkai"
 
 
 def _fontsource(package: str, filename: str) -> Path:
     return FONTSOURCE_ROOT / package / "files" / filename
+
+
+def _package_file(package: str, filename: str) -> Path:
+    return NODE_MODULES_ROOT / package / filename
 
 
 FONT_CATALOG: dict[str, dict[str, Any]] = {
@@ -121,6 +126,111 @@ FONT_CATALOG: dict[str, dict[str, Any]] = {
             ),
         },
     },
+    "liu_jian_mao_cao": {
+        "label": "刘建毛草",
+        "description": "奔放的毛草书，适合强烈的中国风标题",
+        "category": "calligraphy",
+        "css_family": "Liu Jian Mao Cao",
+        "package": "@fontsource/liu-jian-mao-cao",
+        "weights": {
+            400: _fontsource(
+                "liu-jian-mao-cao",
+                "liu-jian-mao-cao-chinese-simplified-400-normal.woff",
+            ),
+        },
+    },
+    "zhi_mang_xing": {
+        "label": "志莽行书",
+        "description": "速度感明显的行书，适合艺术和文化主题",
+        "category": "handwriting",
+        "css_family": "Zhi Mang Xing",
+        "package": "@fontsource/zhi-mang-xing",
+        "weights": {
+            400: _fontsource(
+                "zhi-mang-xing",
+                "zhi-mang-xing-chinese-simplified-400-normal.woff",
+            ),
+        },
+    },
+    "neo_xihei": {
+        "label": "霞鹜新晰黑",
+        "description": "现代、干净、结构清楚，适合科技和说明型标题",
+        "category": "sans",
+        "css_family": "LXGW Neo XiHei",
+        "package": "@fontpkg/lxgw-neo-xi-hei",
+        "license": "IPA Font License 1.0",
+        "weights": {
+            400: _package_file("@fontpkg/lxgw-neo-xi-hei", "LXGWNeoXiHei.ttf"),
+        },
+    },
+    "neo_zhisong": {
+        "label": "霞鹜新致宋",
+        "description": "精细的新宋体，适合正式、文化和精品内容",
+        "category": "serif",
+        "css_family": "LXGW Neo ZhiSong",
+        "package": "@fontpkg/lxgw-neo-zhi-song",
+        "license": "IPA Font License 1.0",
+        "weights": {
+            400: _package_file("@fontpkg/lxgw-neo-zhi-song", "LXGWNeoZhiSong.ttf"),
+        },
+    },
+    "heart_serif": {
+        "label": "霞鹜铭心宋",
+        "description": "高对比装饰宋体，适合奢华和高级美妆标题",
+        "category": "editorial",
+        "css_family": "LXGW Heart Serif",
+        "package": "@fontpkg/lxgw-heart-serif",
+        "license": "IPA Font License 1.0",
+        "weights": {
+            400: _package_file("@fontpkg/lxgw-heart-serif", "LXGWHeartSerif.ttf"),
+        },
+    },
+    "clear_gothic": {
+        "label": "霞鹜晰黑",
+        "description": "理性、清晰的黑体，适合科技与信息界面",
+        "category": "sans",
+        "css_family": "LXGW Clear Gothic",
+        "package": "@fontpkg/lxgw-glear-gothic",
+        "license": "IPA Font License 1.0",
+        "weights": {
+            400: _package_file("@fontpkg/lxgw-glear-gothic", "LXGWClearGothic-Regular.ttf"),
+        },
+    },
+    "gothic_975": {
+        "label": "霞鹜975黑体",
+        "description": "紧凑有力的现代黑体，适合科技和促销标题",
+        "category": "sans",
+        "css_family": "LXGW 975 Gothic SC",
+        "package": "@fontpkg/lxgw-975-gothic-sc",
+        "license": "Apache-2.0",
+        "weights": {
+            weight: _package_file(
+                "@fontpkg/lxgw-975-gothic-sc",
+                f"Lxgw975GoSC-{weight}W.ttf",
+            )
+            for weight in (300, 400, 500, 600)
+        },
+    },
+    "zhen_kai": {
+        "label": "霞鹜臻楷",
+        "description": "规整雅致的楷体，适合正式和文化类标题",
+        "category": "calligraphy",
+        "css_family": "LXGW ZhenKai",
+        "package": "@fontpkg/lxgw-zhen-kai",
+        "weights": {
+            400: _package_file("@fontpkg/lxgw-zhen-kai", "LXGWZhenKai.ttf"),
+        },
+    },
+    "smiley": {
+        "label": "得意黑",
+        "description": "窄斜、有速度感，适合潮流科技和活动标题",
+        "category": "display",
+        "css_family": "Smiley Sans",
+        "package": "@fontpkg/smiley-sans",
+        "weights": {
+            400: _package_file("@fontpkg/smiley-sans", "SmileySans-Oblique.ttf"),
+        },
+    },
 }
 
 
@@ -137,6 +247,15 @@ FONT_ALIASES = {
     "zcool qingke huangyou": "qingke",
     "ma shan zheng": "brush",
     "long cang": "hand",
+    "liu jian mao cao": "liu_jian_mao_cao",
+    "zhi mang xing": "zhi_mang_xing",
+    "lxgw neo xihei": "neo_xihei",
+    "lxgw neo zhisong": "neo_zhisong",
+    "lxgw heart serif": "heart_serif",
+    "lxgw clear gothic": "clear_gothic",
+    "lxgw 975 gothic sc": "gothic_975",
+    "lxgw zhenkai": "zhen_kai",
+    "smiley sans": "smiley",
 }
 
 
@@ -171,7 +290,7 @@ def public_font_catalog() -> list[dict[str, Any]]:
             "cssFamily": item["css_family"],
             "package": item["package"],
             "weights": sorted(int(weight) for weight in item["weights"]),
-            "license": "OFL-1.1",
+            "license": item.get("license", "OFL-1.1"),
         }
         for font_id, item in FONT_CATALOG.items()
     ]

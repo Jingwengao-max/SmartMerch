@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { assetUrl, renderPoster, type PosterDocument, type PosterElement } from '@/services/posterApi'
-import { FONT_OPTIONS, fontStack, resolveFontId } from '@/data/fonts'
+import { FONT_GROUPS, fontStack, resolveFontId } from '@/data/fonts'
 import { useWorks } from '@/composables/useWorks'
 
 const props = defineProps<{ document: PosterDocument }>()
@@ -290,6 +290,9 @@ function editField(key: keyof PosterElement, value: string) {
   if (numeric && (!Number.isFinite(nextValue) || Number(nextValue) < 0)) return
   checkpoint()
   ;(selected.value as Record<string, unknown>)[key] = nextValue
+  if (key === 'fontFamily') {
+    ;(selected.value as Record<string, unknown>).fontSelection = 'manual'
+  }
   publish()
 }
 function removeSelected() {
@@ -548,9 +551,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             :value="selectedFontId"
             @change="editField('fontFamily', ($event.target as HTMLSelectElement).value)"
           >
-            <option v-for="font in FONT_OPTIONS" :key="font.id" :value="font.id">
-              {{ font.label }} · {{ font.description }}
-            </option>
+            <optgroup v-for="group in FONT_GROUPS" :key="group.id" :label="group.label">
+              <option v-for="font in group.fonts" :key="`${group.id}-${font.id}`" :value="font.id">
+                {{ font.label }} · {{ font.description }}
+              </option>
+            </optgroup>
           </select>
         </label>
         <label v-if="selected.type === 'text'" class="mb-3 block text-xs text-ink-soft">

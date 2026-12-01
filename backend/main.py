@@ -19,19 +19,46 @@ from layout_engine import CANVAS, extract_product_features, fit_text, load_templ
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT_DIR = ROOT / "output"
+_REMBG_SESSION = None
+
+
+def _alpha_bbox_coverage(image: Image.Image) -> float:
+    alpha = image.getchannel("A")
+    bounds = alpha.getbbox()
+    if not bounds:
+        return 0.0
+    cropped = alpha.crop(bounds)
+    visible = sum(1 for value in cropped.get_flattened_data() if value > 16)
+    return visible / max(1, cropped.width * cropped.height)
+
+
+def _needs_background_removal(image: Image.Image) -> bool:
+    """Reject transparent margins around an otherwise uncut rectangular image."""
+    if image.getchannel("A").getextrema()[0] >= 250:
+        return True
+    return _alpha_bbox_coverage(image) > 0.94
+
+
+def _run_rembg(image: Image.Image) -> Image.Image:
+    global _REMBG_SESSION
+    try:
+        from rembg import new_session, remove
+    except ImportError as error:
+        raise RuntimeError(
+            "普通照片需要安装自动抠图依赖：py -m pip install \"rembg[cpu]\""
+        ) from error
+    if _REMBG_SESSION is None:
+        _REMBG_SESSION = new_session("u2net")
+    return remove(image, session=_REMBG_SESSION).convert("RGBA")
 
 
 def cutout(source, target):
-    """透明图直接使用；普通照片使用 rembg 去背景。"""
+    """Use genuine cutouts, but rembg images whose transparency is only a margin."""
     with Image.open(source) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGBA")
-    if image.getchannel("A").getextrema()[0] >= 250:
-        try:
-            from rembg import new_session, remove
-        except ImportError as error:
-            raise RuntimeError("普通照片需要安装自动抠图依赖：py -m pip install \"rembg[cpu]\"") from error
+    if _needs_background_removal(image):
         print("正在自动抠图；首次运行需要下载模型……")
-        image = remove(image, session=new_session("u2net")).convert("RGBA")
+        image = _run_rembg(image)
     bounds = image.getchannel("A").getbbox()
     if not bounds:
         raise RuntimeError("未识别到商品主体，请换一张主体清晰的图片。")

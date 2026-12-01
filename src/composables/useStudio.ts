@@ -2,10 +2,15 @@ import { computed, reactive, ref } from 'vue'
 import {
   assetUrl,
   cutoutProduct,
+  fetchPosterTemplate,
   fetchStyleSpecs,
   generateCopy,
+  generateFromPosterTemplate,
   generatePosters,
+  generateTemplateCopy,
+  listPosterTemplates,
   refineCopy,
+  refineTemplateCopy,
   translateProductName,
   type CopyFeedback,
   type CopyVariant,
@@ -13,6 +18,8 @@ import {
   type PosterDocument,
   type StyleField,
   type StyleSpec,
+  type PosterTemplate,
+  type PosterTemplateSummary,
 } from '@/services/posterApi'
 import type { WorkDetail } from '@/services/worksApi'
 
@@ -70,6 +77,10 @@ const state = reactive({
   refiningIndex: -1,
   style: null as string | null,
   styleSpecs: {} as Record<string, StyleSpec>,
+  dynamicTemplates: [] as PosterTemplateSummary[],
+  dynamicTemplate: null as PosterTemplate | null,
+  loadingTemplates: false,
+  loadingTemplateDetail: false,
   fields: [] as StyleField[],
   copy: {} as CopyVariant,
   copyByStyle: {} as Record<string, CopyVariant>,
@@ -88,7 +99,25 @@ const state = reactive({
 })
 
 const step = ref(0)
-const selectedStyle = computed<Style | null>(() => styles.find((item) => item.key === state.style) ?? null)
+const selectedStyle = computed<Style | null>(() => {
+  if (state.dynamicTemplate) {
+    const palette = Array.isArray(state.dynamicTemplate.style.palette)
+      ? state.dynamicTemplate.style.palette.map(String)
+      : []
+    const background = state.dynamicTemplate.background || {}
+    return {
+      key: `dynamic:${state.dynamicTemplate.templateId}`,
+      name: state.dynamicTemplate.name,
+      en: 'My Template',
+      desc: '从参考海报编译的动态模板',
+      available: true,
+      bg: String(background.color || palette[0] || '#f5f5f5'),
+      fg: palette[2] || palette[1] || '#2b2723',
+    }
+  }
+  return styles.find((item) => item.key === state.style) ?? null
+})
+const isDynamicTemplate = computed(() => !!state.dynamicTemplate)
 const hasCopy = computed(() => Object.values(state.copy).some((value) => (
   Array.isArray(value) ? value.some((item) => item.trim()) : String(value ?? '').trim()
 )))
@@ -160,6 +189,18 @@ async function loadStyleSpecs() {
   return specsPromise
 }
 
+async function loadDynamicTemplates() {
+  if (state.loadingTemplates) return
+  state.loadingTemplates = true
+  try {
+    state.dynamicTemplates = await listPosterTemplates()
+  } catch {
+    state.dynamicTemplates = []
+  } finally {
+    state.loadingTemplates = false
+  }
+}
+
 function selectStyle(key: string) {
   const target = styles.find((item) => item.key === key)
   if (!target?.available) return
@@ -167,10 +208,64 @@ function selectStyle(key: string) {
     state.copyByStyle[state.style] = { ...state.copy }
   }
   state.style = key
+  state.dynamicTemplate = null
   state.fields = state.styleSpecs[key]?.fields ?? []
   state.copy = { ...(state.copyByStyle[key] ?? {}) }
   state.copywriting = []
   state.aiWarning = ''
+}
+
+async function selectDynamicTemplate(templateId: string) {
+  if (!templateId || state.loadingTemplateDetail) return
+  state.loadingTemplateDetail = true
+  state.error = ''
+  try {
+    const template = await fetchPosterTemplate(templateId)
+    if (state.style && state.style !== `dynamic:${template.templateId}`) {
+      state.copyByStyle[state.style] = { ...state.copy }
+    }
+    state.dynamicTemplate = template
+    state.style = `dynamic:${template.templateId}`
+    state.fields = template.fields
+      .filter((field) => field.type !== 'image')
+      .map((field) => {
+        const key = String(field.key)
+        const layers = template.layers.filter(
+          (layer) => String(layer.bindTo || '') === key,
+        )
+        const defaults = layers
+          .map((layer) => String(layer.defaultText || ''))
+          .filter(Boolean)
+        const isList = field.type === 'list'
+        return {
+          key,
+          label: String(field.label || key),
+          kind: isList ? 'list' : 'text',
+          maxChars: Number(field.maxChars || 60),
+          maxItems: Number(field.maxItems || Math.max(1, defaults.length)),
+          generated: false,
+        } as StyleField
+      })
+    state.copy = Object.fromEntries(state.fields.map((field) => {
+      const layers = template.layers.filter(
+        (layer) => String(layer.bindTo || '') === field.key,
+      )
+      const defaults = layers
+        .map((layer) => String(layer.defaultText || ''))
+        .filter(Boolean)
+      return [field.key, field.kind === 'list' ? defaults : defaults[0] || '']
+    })) as CopyVariant
+    state.copyByStyle[state.style] = { ...state.copy }
+    state.copywriting = []
+    state.aiWarning = ''
+  } catch (error) {
+    state.error = error instanceof Error ? error.message : '动态模板加载失败。'
+    state.dynamicTemplate = null
+    state.style = null
+    state.fields = []
+  } finally {
+    state.loadingTemplateDetail = false
+  }
 }
 
 function textValue(key: string): string {
@@ -208,11 +303,17 @@ async function generateCopySuggestions() {
   state.analyzing = true
   state.error = ''
   try {
-    const result = await generateCopy({
-      jobId: state.jobId,
-      style: state.style,
-      context: { ...state.copy },
-    })
+    const result = state.dynamicTemplate
+      ? await generateTemplateCopy({
+          jobId: state.jobId,
+          templateId: state.dynamicTemplate.templateId,
+          context: { ...state.copy },
+        })
+      : await generateCopy({
+          jobId: state.jobId,
+          style: state.style,
+          context: { ...state.copy },
+        })
     state.copywriting = result.copywriting
     state.aiWarning = result.warning
   } catch (error) {
@@ -245,9 +346,16 @@ async function refineCopywriting(index: number, feedback: CopyFeedback) {
   state.refiningIndex = index
   state.error = ''
   try {
-    const result = await refineCopy({
-      jobId: state.jobId, style: state.style, current, feedback,
-    })
+    const result = state.dynamicTemplate
+      ? await refineTemplateCopy({
+          jobId: state.jobId,
+          templateId: state.dynamicTemplate.templateId,
+          current,
+          feedback,
+        })
+      : await refineCopy({
+          jobId: state.jobId, style: state.style, current, feedback,
+        })
     const refined = result.copywriting[0]
     if (refined) state.copywriting[index] = refined
     state.aiWarning = result.warning
@@ -279,6 +387,24 @@ async function startGenerate() {
     if (state.genStep < genSteps.length - 1) state.genStep++
   }, 900)
   try {
+    if (state.dynamicTemplate) {
+      const result = await generateFromPosterTemplate({
+        templateId: state.dynamicTemplate.templateId,
+        image: state.sourceFile,
+        content: { ...state.copy },
+      })
+      state.jobId = result.jobId
+      state.candidates = [{
+        ...result.document,
+        previewUrl: assetUrl(result.previewUrl),
+        backgroundProvider: 'template-instantiator',
+      }]
+      state.selectedCandidateIndex = 0
+      state.editorDocument = JSON.parse(JSON.stringify(result.document)) as PosterDocument
+      state.generated = true
+      state.genStep = genSteps.length - 1
+      return
+    }
     const result = await generatePosters({
       image: state.sourceFile,
       style: state.style,
@@ -309,11 +435,13 @@ function reset() {
     sourceFile: null, image: null, imageName: '', cutoutUrl: '', jobId: '', removing: false,
     bgRemoved: false, analyzing: false, translating: false, refiningIndex: -1,
     style: null, fields: [], copy: {}, copyByStyle: {}, copywriting: [],
+    dynamicTemplate: null,
     aiWarning: '', generating: false, genStep: -1, generated: false,
     candidates: [], editorDocument: null, selectedCandidateIndex: 0, error: '',
   })
   step.value = 0
   loadStyleSpecs()
+  loadDynamicTemplates()
 }
 
 // ── 打开已保存作品 ─────────────────────────────────────────
@@ -369,6 +497,10 @@ export function useStudio() {
   return {
     steps, genSteps, state, step, selectedCandidate, canNext, previewTitle, hasCopy,
     styles, selectedStyle, selectStyle,
+    dynamicTemplates: computed(() => state.dynamicTemplates),
+    loadingTemplates: computed(() => state.loadingTemplates),
+    loadingTemplateDetail: computed(() => state.loadingTemplateDetail),
+    isDynamicTemplate, selectDynamicTemplate, loadDynamicTemplates,
     setFile, next, back, goTo, applyCopywriting, generateCopySuggestions, translateName,
     refineCopywriting, selectCandidate, textValue, setText, listValue, setList,
     updateEditorDocument, startGenerate, reset,

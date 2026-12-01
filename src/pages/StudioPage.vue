@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import { useStudio } from '@/composables/useStudio'
 import { useWorks } from '@/composables/useWorks'
 import StudioHeader from '@/components/studio/StudioHeader.vue'
@@ -8,7 +8,15 @@ import StageNav from '@/components/studio/StageNav.vue'
 import CanvasStage from '@/components/studio/CanvasStage.vue'
 import ControlPanel from '@/components/studio/ControlPanel.vue'
 
-const { state, setFile, reset, consumePendingOpenWork, loadSavedWork } = useStudio()
+const route = useRoute()
+const {
+  state,
+  setFile,
+  reset,
+  consumePendingOpenWork,
+  loadSavedWork,
+  selectDynamicTemplate,
+} = useStudio()
 const works = useWorks()
 
 function onPaste(e: ClipboardEvent) {
@@ -17,10 +25,17 @@ function onPaste(e: ClipboardEvent) {
   if (file) setFile(file)
 }
 
-onMounted(() => {
+onMounted(async () => {
   reset()
   const pending = consumePendingOpenWork()
-  if (pending) void loadSavedWork(pending)
+  if (pending) {
+    await loadSavedWork(pending)
+  } else {
+    const requestedTemplate = route.query.template
+    if (typeof requestedTemplate === 'string' && requestedTemplate) {
+      await selectDynamicTemplate(requestedTemplate)
+    }
+  }
   window.addEventListener('paste', onPaste)
 })
 onBeforeUnmount(() => window.removeEventListener('paste', onPaste))

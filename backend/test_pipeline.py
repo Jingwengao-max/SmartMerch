@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 
 from font_catalog import FONT_CATALOG, public_font_catalog, resolve_font_path
 from layout_engine import extract_product_features, load_templates, make_candidate
-from main import cutout, render
+from main import _needs_background_removal, cutout, render
 from poster_design_adapter import normalize_template
 from poster_design_source import available, list_templates, load_template
 from quality_evaluator import evaluate_document
@@ -41,6 +41,7 @@ class PosterPipelineTests(unittest.TestCase):
         from layout_engine import load_font
 
         catalog = public_font_catalog()
+        self.assertGreaterEqual(len(catalog), 15)
         self.assertEqual(len(catalog), len(FONT_CATALOG))
         self.assertEqual(len({item["id"] for item in catalog}), len(catalog))
         for font_id in FONT_CATALOG:
@@ -48,6 +49,9 @@ class PosterPipelineTests(unittest.TestCase):
             self.assertTrue(path.is_file(), path)
             font = load_font(32, 700, font_id)
             left, top, right, bottom = font.getbbox("海报")
+            self.assertGreater(right - left, 0)
+            self.assertGreater(bottom - top, 0)
+            left, top, right, bottom = font.getbbox("Poster")
             self.assertGreater(right - left, 0)
             self.assertGreater(bottom - top, 0)
         self.assertIn("noto-sans", resolve_font_path("hei").name)
@@ -264,9 +268,10 @@ class PosterPipelineTests(unittest.TestCase):
             source = Path(temporary) / "product.png"
             output = Path(temporary) / "cutout.png"
             image = Image.new("RGBA", (300, 500), (0, 0, 0, 0))
-            for x in range(60, 240):
-                for y in range(30, 470):
-                    image.putpixel((x, y), (245, 180, 195, 255))
+            ImageDraw.Draw(image).ellipse(
+                (60, 30, 239, 469),
+                fill=(245, 180, 195, 255),
+            )
             image.save(source)
             product = cutout(source, output)
             self.assertEqual(product.size, (180, 440))
@@ -284,6 +289,33 @@ class PosterPipelineTests(unittest.TestCase):
                 self.assertEqual(option["score"], option["score"])  # 非 NaN
             poster = render(product, max(options, key=lambda item: item["score"]), "粉色随行杯", "把喜欢的颜色带进每一天", "产品展示")
             self.assertEqual(poster.size, (1080, 1440))
+
+    def test_transparent_margin_still_runs_background_removal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "product.png"
+            output = Path(temporary) / "cutout.png"
+            image = Image.new("RGBA", (420, 456), (0, 0, 0, 0))
+            ImageDraw.Draw(image).rounded_rectangle(
+                (30, 30, 390, 426),
+                radius=20,
+                fill=(215, 170, 185, 255),
+            )
+            image.save(source)
+            self.assertTrue(_needs_background_removal(image))
+
+            def fake_remove(current):
+                result = Image.new("RGBA", current.size, (0, 0, 0, 0))
+                ImageDraw.Draw(result).ellipse(
+                    (100, 80, 320, 400),
+                    fill=(215, 170, 185, 255),
+                )
+                return result
+
+            with patch("main._run_rembg", side_effect=fake_remove) as remove_mock:
+                product = cutout(source, output)
+            remove_mock.assert_called_once()
+            self.assertEqual(product.size, (221, 321))
+            self.assertTrue(output.is_file())
 
     def test_learned_layout_model(self):
         from learned_layout import adaptive_palette, create_document, load_model

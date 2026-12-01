@@ -35,6 +35,8 @@ export interface PosterElement {
   id: string
   type: 'image' | 'text' | 'shape'
   role?: string
+  sourceStrategy?: 'library' | 'generated' | 'procedural'
+  selectionReason?: string
   src?: string
   content?: string
   shape?: 'rect' | 'tech-corner' | 'soft-shadow'
@@ -49,6 +51,9 @@ export interface PosterElement {
   rotation?: number
   zIndex: number
   fontSize?: number
+  referenceFontSize?: number
+  fontSizeSource?: 'vision' | 'estimated-from-bbox' | 'vision-clamped-to-bbox' | 'template'
+  fontSelection?: 'auto' | 'manual' | 'fallback'
   fontWeight?: number
   fontFamily?: string
   letterSpacing?: number
@@ -84,6 +89,8 @@ export interface PosterObservation {
   type: 'text' | 'image' | 'shape'
   role?: string
   roleCandidate?: string
+  description?: string
+  importance?: 'primary' | 'secondary'
   text?: string
   bbox: [number, number, number, number]
   rotation?: number
@@ -117,6 +124,7 @@ export interface PosterTemplate {
   style: Record<string, unknown>
   background: Record<string, unknown>
   generationPrompt?: string
+  decorations?: Array<Record<string, unknown>>
   fields: Array<Record<string, unknown>>
   layers: Array<Record<string, unknown>>
   constraints: Array<Record<string, unknown>>
@@ -130,6 +138,7 @@ export interface PosterTemplateSummary {
   fieldCount: number
   layerCount: number
   previewUrl?: string
+  backgroundColor?: string
   createdAt?: string
   updatedAt?: string
   generationPrompt?: string
@@ -221,6 +230,19 @@ export async function fetchPosterTemplate(templateId: string): Promise<PosterTem
   )
 }
 
+export async function updatePosterTemplate(
+  templateId: string,
+  template: PosterTemplate,
+): Promise<PosterTemplate> {
+  return parseResponse<PosterTemplate>(
+    await fetch(`${API_BASE}/api/templates/${encodeURIComponent(templateId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template }),
+    }),
+  )
+}
+
 export async function generateFromPosterTemplate(input: {
   templateId: string
   image: File
@@ -233,6 +255,37 @@ export async function generateFromPosterTemplate(input: {
     await fetch(`${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/generate`, {
       method: 'POST',
       body,
+    }),
+  )
+}
+
+export async function generateTemplateCopy(input: {
+  templateId: string
+  jobId: string
+  context: CopyVariant
+}): Promise<{ jobId: string; copywriting: CopyVariant[]; warning: string }> {
+  const body = new FormData()
+  body.append('jobId', input.jobId)
+  body.append('context', JSON.stringify(input.context))
+  return parseResponse<{ jobId: string; copywriting: CopyVariant[]; warning: string }>(
+    await fetch(`${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/copy`, {
+      method: 'POST',
+      body,
+    }),
+  )
+}
+
+export async function refineTemplateCopy(input: {
+  templateId: string
+  jobId: string
+  current: CopyVariant
+  feedback: CopyFeedback
+}): Promise<{ jobId: string; copywriting: CopyVariant[]; warning: string }> {
+  return parseResponse<{ jobId: string; copywriting: CopyVariant[]; warning: string }>(
+    await fetch(`${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/copy/refine`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
     }),
   )
 }

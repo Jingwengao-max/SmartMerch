@@ -112,4 +112,34 @@
 - `POST /api/render`：把分层文档导出为 PNG。
 - `GET /api/poster-design/templates`：可选；只有部署了本地 poster-design 素材库时可用。
 
+## 5. 动态模板
+
+- `POST /api/templates/analyze-reference`：上传参考海报，返回校正用
+  `PosterAnalysis`、背景纯色建议和图像生成提示词。
+- `POST /api/templates/compile`：把校正后的结构编译为模板，不保留原海报背景。
+- `POST /api/templates`、`GET /api/templates`：保存和列出动态模板。
+- `GET /api/templates/{id}`：读取模板字段、图层和纯色背景。
+- `POST /api/templates/{id}/copy`：根据模板字段和商品图生成三组文案。
+- `POST /api/templates/{id}/copy/refine`：按逐字段意见局部修改文案。
+- `POST /api/templates/{id}/generate`：上传新商品图并生成可编辑海报。
+
+生成模板实例时，背景只读取 `template.background.color`。参考海报里的装饰区域会保存为
+`slot=decoration`。生成阶段按以下顺序强制填充，不允许空槽位：
+
+1. 根据风格提示词、商品文案、槽位位置、主次、宽高比和像素尺寸直接生成素材；
+2. 图像生成不可用或质量验收失败时生成程序化装饰；
+3. 不执行本地素材搜索，也不允许返回空槽位。
+
+返回图层会带 `sourceStrategy: library | generated | procedural`，素材统一按原始宽高比
+适配槽位，不拉伸图片。
+
+文字图层会保存 `referenceFontSize`。实例化时以该解析字号为上限，仅在内容无法放进原
+`bbox` 时缩小字号；行高和字间距同步按比例调整。
+
+主标题会自动从风格候选组中比较真实排版结果并写入 `fontSelection`；手工字体设置会带
+`fontSelection=manual` 并优先保留。
+
+商品图层优先严格 `contain`。若可见商品面积低于原框 `2/3`，会保持宽高比放大至原框面积
+附近且不超过，底边贴齐原框底边、水平居中，并记录 `productLayout`。
+
 前端已按上述字段完成接入，并会保留原始 `File` 供抠图、视觉分析和生成接口使用。
