@@ -8,7 +8,7 @@ const { step } = useStudio()
     <RouterLink to="/" class="btn-link text-sm">← 返回</RouterLink>
 
     <div class="text-center">
-      <p class="font-display text-lg leading-tight">未命名作品 01</p>
+      <p class="font-display text-lg leading-tight">SMARTMERCH STUDIO</p>
       <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-faint">已自动保存</p>
     </div>
 

@@ -1,3 +1,9 @@
+import showcase1 from '@/assets/images/works/showcase-1.png'
+import showcase2 from '@/assets/images/works/showcase-2-magazine.png'
+import showcase3 from '@/assets/images/works/showcase-3-retro.png'
+import showcase4 from '@/assets/images/works/showcase-4-minimal.jpg'
+import showcase5 from '@/assets/images/works/showcase-5-literary.jpg'
+
 export interface Work {
   id: number
   title: string
@@ -8,6 +14,18 @@ export interface Work {
   shape: 'jar' | 'bottle' | 'cup' | 'box' | 'tube'
   ratio: string // 画幅比例，制造不规则节奏
   caption: string
+}
+
+/** 首页作品集展示的真实成品海报 */
+export interface ShowcaseWork {
+  id: number
+  title: string // 图片 alt 与可访问性描述
+  style: string // 图版风格标签
+  ratio: string // 自然画幅比例，保证完整展示不变形
+  caption: string // 图版说明
+  image: string // 成品海报
+  /** 可选：原始商品照片。补充后作品集将自动启用「制作前后」拖动对比。 */
+  before?: string
 }
 
 /** 精选作品（示例数据，后续可替换为真实生成结果） */
@@ -66,5 +84,49 @@ export const works: Work[] = [
     shape: 'cup',
     ratio: '4 / 5',
     caption: '简约水杯 · 简约风',
+  },
+]
+
+/** 首页作品集：使用 SmartMerch 实际生成的海报（真实成品） */
+export const showcaseWorks: ShowcaseWork[] = [
+  {
+    id: 1,
+    title: '蓝色主调商品海报',
+    style: '蓝调',
+    ratio: '537 / 807',
+    caption: '蓝色主调 · 商品海报',
+    image: showcase1,
+  },
+  {
+    id: 2,
+    title: '杂志式编排商品海报',
+    style: '杂志',
+    ratio: '3 / 4',
+    caption: '杂志编排 · 商品海报',
+    image: showcase2,
+  },
+  {
+    id: 3,
+    title: '复古暖调商品海报',
+    style: '复古',
+    ratio: '3 / 4',
+    caption: '复古暖调 · 商品海报',
+    image: showcase3,
+  },
+  {
+    id: 4,
+    title: '简约商品海报',
+    style: '简约',
+    ratio: '3 / 4',
+    caption: '简约格调 · 商品海报',
+    image: showcase4,
+  },
+  {
+    id: 5,
+    title: '文艺刊物海报',
+    style: '文艺',
+    ratio: '3 / 5',
+    caption: '文艺刊物 · 商品海报',
+    image: showcase5,
   },
 ]

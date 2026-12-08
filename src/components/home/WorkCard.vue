@@ -1,44 +1,21 @@
 <script setup lang="ts">
-import ProductShape from '@/components/home/ProductShape.vue'
-import type { Work } from '@/data/works'
+import type { ShowcaseWork } from '@/data/works'
 
-defineProps<{ work: Work }>()
+defineProps<{ work: ShowcaseWork }>()
 </script>
 
 <template>
   <figure class="group break-inside-avoid">
-    <div class="relative overflow-hidden" :style="{ backgroundColor: work.bg }">
-      <div class="relative w-full" :style="{ aspectRatio: work.ratio }">
-        <!-- 内框 -->
-        <div class="absolute inset-5 border" :style="{ borderColor: work.fg, opacity: 0.35 }"></div>
-
-        <!-- 顶部标签 -->
-        <div
-          class="absolute left-9 top-9 font-mono text-[11px] uppercase tracking-[0.2em]"
-          :style="{ color: work.fg, opacity: 0.75 }"
-        >
-          {{ work.style }} · N° 0{{ work.id }}
-        </div>
-
-        <!-- 产品图形 -->
-        <div class="absolute inset-0 flex items-center justify-center px-16 pt-4">
-          <ProductShape
-            :type="work.shape"
-            :fill="work.fg"
-            class="h-2/5 w-2/5 opacity-90 transition-transform duration-700 ease-out group-hover:scale-105"
-          />
-        </div>
-
-        <!-- 底部标题 -->
-        <div class="absolute bottom-9 left-9 right-9">
-          <h3 class="font-display text-2xl leading-snug" :style="{ color: work.fg }">
-            {{ work.title }}
-          </h3>
-          <p class="mt-2 font-mono text-[10px] uppercase tracking-[0.18em]" :style="{ color: work.fg, opacity: 0.6 }">
-            {{ work.en }}
-          </p>
-        </div>
-      </div>
+    <!-- 成品海报：按自然画幅完整展示，不裁切、不变形 -->
+    <div class="relative overflow-hidden border border-warm-300">
+      <img
+        :src="work.image"
+        :alt="work.title"
+        :style="{ aspectRatio: work.ratio }"
+        class="h-auto w-full object-cover"
+        loading="lazy"
+        draggable="false"
+      />
     </div>
 
     <!-- 图版说明 -->

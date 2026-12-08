@@ -89,7 +89,7 @@ function onPick(e: Event) {
       <!-- 1 风格 -->
       <div v-else-if="step === 1" class="space-y-5">
         <p class="text-sm leading-relaxed text-ink-soft">
-          选择海报的视觉风格。灰色项为尚未导入的风格，暂时不可选。
+          选择海报的视觉风格。
         </p>
         <button
           v-for="item in styles"
@@ -98,9 +98,8 @@ function onPick(e: Event) {
           class="flex w-full items-start gap-4 border px-4 py-3.5 text-left transition-colors"
           :class="[
             state.style === item.key ? 'border-ink' : 'border-warm-300',
-            item.available ? 'hover:border-ink/50' : 'cursor-not-allowed opacity-40',
+            'hover:border-ink/50',
           ]"
-          :disabled="!item.available"
           @click="selectStyle(item.key)"
         >
           <span class="mt-0.5 flex gap-1.5">
@@ -112,7 +111,7 @@ function onPick(e: Event) {
             <span class="mt-0.5 block text-sm text-ink-soft">{{ item.desc }}</span>
           </span>
           <span class="font-mono text-[10px] uppercase tracking-[0.12em] text-ink-faint">
-            {{ item.available ? item.en : '即将导入' }}
+            {{ item.en }}
           </span>
         </button>
 
