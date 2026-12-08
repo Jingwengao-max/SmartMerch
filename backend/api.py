@@ -45,6 +45,11 @@ from literary_zine import (
     generate as generate_literary_zine,
     layered_elements as literary_layered_elements,
 )
+from collage_poster import (
+    evaluate as evaluate_collage,
+    generate_assets as generate_collage_assets,
+    layered_elements as collage_elements,
+)
 from poster_design_adapter import normalize_template
 from poster_design_source import (
     STATIC_DIR as POSTER_DESIGN_STATIC_DIR,
@@ -801,6 +806,30 @@ async def generate(
                 "productFeatures": features,
                 "candidates": [document],
             }
+        if style == "collage":
+            collage = generate_collage_assets(job_dir, product, copy_data, mean)
+            recipe = collage["recipe"]
+            elements = collage_elements(
+                _public(collage["paperPath"]), _public(collage["tornPath"]),
+                _public(product_path), collage["productSize"], recipe,
+            )
+            quality = evaluate_collage(recipe, elements)
+            document = {
+                "id": f"{job_id}_collage",
+                "name": "质感 · 不完美印刷",
+                "productName": str(copy_data.get("title") or "质感商品海报"),
+                "templateId": "imperfect-collage-v1",
+                "backgroundProvider": "local-imperfect-collage",
+                "designRecipe": recipe,
+                "qualityGate": quality,
+                "canvas": {"width": 1080, "height": 1440, "backgroundColor": "#F4F0E6"},
+                "elements": elements,
+            }
+            preview_path = job_dir / "collage_preview.jpg"
+            _render(document).save(preview_path, quality=94)
+            document["previewUrl"] = _public(preview_path)
+            save_job({"job_id": job_id, "status": "complete", "style": style, "image_name": image.filename or "product.png", "product_features": features, "candidate_count": 1, "document": [document]})
+            return {"jobId": job_id, "input": {"style": style, "copy": copy_data}, "productFeatures": features, "candidates": [document]}
         try:
             style_models = load_models_for(style)
         except ValueError as error:

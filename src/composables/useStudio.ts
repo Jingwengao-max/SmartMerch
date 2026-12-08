@@ -47,7 +47,6 @@ export const styles: Style[] = [
     desc: '暖纸底色、超大标题与手作感装饰',
     available: true, bg: '#faf5ed', fg: '#2b2723',
   },
-  { key: 'natural', name: '自然', en: 'Natural', desc: '清新、有机、贴近自然', available: false, bg: '#7b8a72', fg: '#f6f3ec' },
   {
     key: 'style2', name: '简约', en: 'Simple',
     desc: '清晰留白、重点突出、信息层级简洁',
@@ -63,7 +62,11 @@ export const styles: Style[] = [
     desc: '高留白、纸感扫描与诗性微编辑',
     available: true, bg: '#f1eadb', fg: '#303030',
   },
-  { key: 'festive', name: '节日', en: 'Festive', desc: '喜庆、热闹、有氛围', available: false, bg: '#c08b62', fg: '#fff8ee' },
+  {
+    key: 'collage', name: '质感', en: 'Texture',
+    desc: '原色商品、专色纸块与撕纸构图',
+    available: true, bg: '#f4f0e6', fg: '#2574d8',
+  },
 ]
 
 export const genSteps = ['识别商品主体', '寻找视觉方向', '生成场景', '完成排版']

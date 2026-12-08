@@ -35,7 +35,7 @@ const {
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const orderedFields = computed(() => {
-  const priority: Record<string, number> = { subtitle: 0, title: 1 }
+  const priority: Record<string, number> = { title: 0, subtitle: 1 }
   return state.fields
     .map((field, index) => ({ field, index }))
     .sort((a, b) => (priority[a.field.key] ?? 2) - (priority[b.field.key] ?? 2) || a.index - b.index)

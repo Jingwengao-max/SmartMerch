@@ -269,6 +269,18 @@ STYLE_SPECS: dict[str, dict] = {
             "mood": "安静、诗性、像私人日记",
         },
     },
+    "collage": {
+        "label": "质感",
+        "templateId": "imperfect-collage-v1",
+        "productNameField": "title",
+        "fields": [
+            {"key": "title", "id": "title", "role": "title", "label": "主标题", "kind": "text", "regions": [], "generated": True, "maxChars": 6, "hint": "2 至 6 字，短、直接、有记忆点"},
+            {"key": "subtitle", "id": "subtitle", "role": "subtitle", "label": "副标题", "kind": "text", "regions": [], "generated": True, "maxChars": 28, "hint": "一行短句或英文商品名"},
+            {"key": "description", "id": "description", "role": "intro", "label": "商品说明", "kind": "text", "regions": [], "generated": True, "maxChars": 64, "hint": "12 至 64 字，描述商品特征与使用感受"},
+            {"key": "facts", "id": "facts", "role": "sellingPoint", "label": "商品卖点", "kind": "list", "regions": [], "generated": True, "maxItems": 3, "maxChars": 16, "hint": "填写 3 条短卖点，每条不超过 16 字"},
+        ],
+        "defaults": {"title": "今日上新", "subtitle": "A SMALL DAILY OBJECT", "description": "一件熟悉的商品，被重新放进纸张、油墨与日常目光之间。", "facts": ["真实商品", "限墨印刷", "日常使用"]},
+    },
 }
 
 
