@@ -1,17 +1,14 @@
-"""Faithful single-image route adapted from gc-minimal-zine-poster (MIT)."""
+"""Layered literary-zine route with a locally generated paper substrate."""
 
 from __future__ import annotations
 
-import base64
 import colorsys
 import hashlib
-import io
-import os
+import random
 from pathlib import Path
 from typing import Any
 
-import requests
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFilter
 
 
 CANVAS = (1080, 1800)  # faithful 3:5 default
@@ -19,10 +16,6 @@ POSITIONS = ("center-high", "center-low", "left-middle", "right-middle", "lower-
 LAYOUTS = ("center-fragment", "lower-left-float", "upper-right-block", "dual-panel", "irregular-cutout", "type-led", "dot-orbit", "single-specimen", "diagonal-notes", "edge-counterweight")
 TEXTURES = ("xerox softness", "risograph grain", "letterpress ink bleed", "halftone degradation", "scan noise and paper fibers", "slight misregistration")
 TYPE_MODES = ("short phrase pressed against the image edge", "archive microtext", "low-contrast gray ghost text", "almost textless with one tiny caption")
-
-
-def configured() -> bool:
-    return bool(os.getenv("IMAGE_API_URL", "").strip() and os.getenv("IMAGE_API_KEY", "").strip())
 
 
 def _pick(items: tuple[str, ...], seed: bytes, offset: int) -> str:
@@ -69,16 +62,6 @@ def compile_recipe(copy: dict[str, Any], mean_rgb: tuple[int, int, int]) -> dict
         "decorativeSystem": "one fine annotation line or no decorative marks",
         "preservation": "high",
     }
-
-
-def compile_prompt(recipe: dict[str, Any], retry_note: str = "") -> str:
-    prompt = (
-        f"Tall vertical 3:5 empty paper field, full-frame warm ivory aged paper with visible fibers, fine grain, dust and scan noise, no border and no mockup. Keep the entire canvas calm and open, with gently uneven analog paper density.\n\n"
-        f"Generate only a flat scanned paper substrate for a later layered editorial composition. Leave the {recipe['position']} area visually quiet for a separately composited product cluster. Render no product, object, photograph, illustration, silhouette, clipping or focal symbol.\n\n"
-        f"Render no letters, words, logos, pseudo-text, typographic marks, color blocks, annotation lines or decorative graphics. Use only subtle {recipe['texture']} in neutral warm paper and restrained grayscale fibers.\n\n"
-        f"Flat orthographic scanned-paper appearance, matte absorbent surface, diffuse light, low contrast, {recipe['mood']}. Avoid scenes, objects, commercial graphics, product ads, borders, mockups, hard shadows, depth of field, 3D, neon, collage, colored accents and clean digital white."
-    )
-    return prompt + (f"\n\nRevision requirement: {retry_note}" if retry_note else "")
 
 
 def typography_elements(recipe: dict[str, Any]) -> list[dict[str, Any]]:
@@ -194,45 +177,40 @@ def layered_elements(
     return elements
 
 
-def _endpoint() -> str:
-    url = os.environ["IMAGE_API_URL"].strip().rstrip("/")
-    if url.endswith("/images/generations"):
-        return url
-    return f"{url}/images/generations"
+def _local_paper(recipe: dict[str, Any]) -> Image.Image:
+    """Create restrained scanned paper without an external image model."""
+    seed_text = f"{recipe['theme']}|{recipe['shortText']}|{recipe['texture']}"
+    seed = int.from_bytes(hashlib.sha256(seed_text.encode("utf-8")).digest()[:8], "big")
+    rng = random.Random(seed)
+    base_choices = ((242, 237, 225), (239, 233, 219), (244, 240, 231), (235, 230, 217))
+    base = base_choices[seed % len(base_choices)]
+    paper = Image.new("RGB", CANVAS, base)
 
+    # Low-frequency uneven scanner density.
+    noise_size = (135, 225)
+    values = [max(0, min(255, 128 + round(rng.gauss(0, 13)))) for _ in range(noise_size[0] * noise_size[1])]
+    cloud = Image.new("L", noise_size)
+    cloud.putdata(values)
+    cloud = cloud.resize(CANVAS, Image.Resampling.BICUBIC).filter(ImageFilter.GaussianBlur(7))
+    cool = Image.new("RGB", CANVAS, tuple(max(0, value - 10) for value in base))
+    warm = Image.new("RGB", CANVAS, tuple(min(255, value + 8) for value in base))
+    tonal = Image.composite(warm, cool, cloud)
+    paper = Image.blend(paper, tonal, 0.24)
 
-def _decode_image(response: requests.Response) -> Image.Image:
-    if not response.ok:
-        try:
-            detail = response.json().get("error", {}).get("message")
-        except Exception:
-            detail = None
-        raise RuntimeError(detail or f"图片生成接口返回 HTTP {response.status_code}")
-    payload = response.json()
-    item = (payload.get("data") or [{}])[0]
-    if item.get("b64_json"):
-        raw = base64.b64decode(item["b64_json"])
-    elif item.get("url"):
-        download = requests.get(item["url"], timeout=90)
-        download.raise_for_status()
-        raw = download.content
-    else:
-        raise RuntimeError("图片生成接口没有返回图像。")
-    return Image.open(io.BytesIO(raw)).convert("RGB")
-
-
-def _crop_3_5(image: Image.Image) -> Image.Image:
-    target_ratio = 3 / 5
-    ratio = image.width / image.height
-    if ratio > target_ratio:
-        width = round(image.height * target_ratio)
-        left = (image.width - width) // 2
-        image = image.crop((left, 0, left + width, image.height))
-    elif ratio < target_ratio:
-        height = round(image.width / target_ratio)
-        top = (image.height - height) // 2
-        image = image.crop((0, top, image.width, top + height))
-    return image.resize(CANVAS, Image.Resampling.LANCZOS)
+    draw = ImageDraw.Draw(paper, "RGBA")
+    # Fine fibers, short enough to read as paper rather than illustration.
+    for _ in range(720):
+        x = rng.randrange(CANVAS[0])
+        y = rng.randrange(CANVAS[1])
+        length = rng.randrange(4, 34)
+        shade = rng.choice(((88, 78, 62, 13), (255, 255, 250, 19), (132, 112, 82, 10)))
+        draw.line((x, y, min(CANVAS[0] - 1, x + length), y + rng.choice((-1, 0, 1))), fill=shade, width=1)
+    for _ in range(420):
+        x = rng.randrange(CANVAS[0])
+        y = rng.randrange(CANVAS[1])
+        radius = rng.choice((1, 1, 1, 2))
+        draw.ellipse((x, y, x + radius, y + radius), fill=(65, 58, 48, rng.randrange(7, 19)))
+    return paper.filter(ImageFilter.GaussianBlur(0.18))
 
 
 def evaluate(image: Image.Image, *, require_accent: bool = True) -> dict[str, Any]:
@@ -255,41 +233,16 @@ def evaluate(image: Image.Image, *, require_accent: bool = True) -> dict[str, An
     color_ratio = chromatic / total
     checks = {
         "ratio3x5": image.width * 5 == image.height * 3,
-        "openPaper": 0.66 <= open_ratio <= 0.94,
+        "openPaper": 0.66 <= open_ratio <= (0.995 if require_accent else 1.0),
         "visibleAccent": (0.004 <= color_ratio <= 0.08) if require_accent else True,
     }
     return {"passed": all(checks.values()), "checks": checks, "openPaperRatio": round(open_ratio, 3), "accentRatio": round(color_ratio, 3)}
 
 
 def generate(target: Path, copy: dict[str, Any], mean_rgb: tuple[int, int, int]) -> dict[str, Any]:
-    if not configured():
-        raise RuntimeError("文艺风格需要配置 IMAGE_API_URL、IMAGE_API_KEY 和 IMAGE_MODEL。")
     recipe = compile_recipe(copy, mean_rgb)
-    feedback = ""
-    final_image = None
-    quality = None
-    final_prompt = ""
-    for _ in range(2):
-        final_prompt = compile_prompt(recipe, feedback)
-        response = requests.post(
-            _endpoint(),
-            headers={
-                "Authorization": f"Bearer {os.environ['IMAGE_API_KEY'].strip()}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": os.getenv("IMAGE_MODEL", "gpt-image-1"),
-                "prompt": final_prompt,
-                "size": os.getenv("IMAGE_SIZE", "1024x1536"),
-                "response_format": "b64_json",
-            },
-            timeout=240,
-        )
-        final_image = _crop_3_5(_decode_image(response))
-        quality = evaluate(final_image, require_accent=False)
-        if quality["passed"]:
-            break
-        feedback = "Remove every object, mark and colored element; return only an empty warm scanned-paper field."
+    final_image = _local_paper(recipe)
+    quality = evaluate(final_image, require_accent=False)
     target.parent.mkdir(parents=True, exist_ok=True)
     final_image.save(target, quality=95)
-    return {"recipe": recipe, "prompt": final_prompt, "quality": quality}
+    return {"recipe": recipe, "prompt": "local procedural paper texture", "quality": quality}

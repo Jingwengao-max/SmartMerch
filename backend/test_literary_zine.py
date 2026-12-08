@@ -3,11 +3,10 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
-from literary_zine import CANVAS, compile_prompt, compile_recipe, evaluate, generate, layered_elements, typography_elements
+from literary_zine import CANVAS, compile_recipe, evaluate, generate, layered_elements, typography_elements
 
 
 def _generated_payload() -> str:
@@ -21,18 +20,13 @@ def _generated_payload() -> str:
 
 
 class LiteraryZineTests(unittest.TestCase):
-    def test_compiler_is_deterministic_and_has_four_paragraphs(self):
+    def test_recipe_compiler_is_deterministic(self):
         copy = {"theme": "雨后玻璃瓶", "phrase": "AFTER RAIN", "note": "瓶身上留着一点水汽"}
         first = compile_recipe(copy, (80, 120, 170))
         second = compile_recipe(copy, (80, 120, 170))
         self.assertEqual(first, second)
-        prompt = compile_prompt(first)
-        self.assertEqual(len(prompt.split("\n\n")), 4)
-        self.assertIn("3:5", prompt)
-        self.assertIn("calm and open", prompt)
-        self.assertIn("empty paper field", prompt)
-        self.assertIn("render no letters", prompt.lower())
-        self.assertIn("no product", prompt.lower())
+        self.assertEqual(first["theme"], "雨后玻璃瓶")
+        self.assertIn(first["texture"], ("xerox softness", "risograph grain", "letterpress ink bleed", "halftone degradation", "scan noise and paper fibers", "slight misregistration"))
 
     def test_exact_copy_is_added_as_editable_local_text_layers(self):
         recipe = compile_recipe(
@@ -66,28 +60,18 @@ class LiteraryZineTests(unittest.TestCase):
         self.assertTrue(quality["checks"]["openPaper"])
         self.assertTrue(quality["checks"]["visibleAccent"])
 
-    def test_generation_calls_image_edit_api_and_writes_single_image(self):
-        response = Mock(ok=True)
-        response.json.return_value = {"data": [{"b64_json": _generated_payload()}]}
-        product = Image.new("RGBA", (120, 240), (120, 90, 60, 255))
+    def test_generation_writes_deterministic_local_paper_without_api(self):
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "product.png"
             target = Path(directory) / "literary.jpg"
-            product.save(source)
-            with patch.dict("os.environ", {
-                "IMAGE_API_URL": "https://example.test/v1",
-                "IMAGE_API_KEY": "secret",
-                "IMAGE_MODEL": "image-model",
-            }, clear=True), patch("literary_zine.requests.post", return_value=response) as post:
-                result = generate(target, {"theme": "日常瓶子", "phrase": "STILL HERE"}, (120, 90, 60))
+            second = Path(directory) / "literary-second.jpg"
+            result = generate(target, {"theme": "日常瓶子", "phrase": "STILL HERE"}, (120, 90, 60))
+            generate(second, {"theme": "日常瓶子", "phrase": "STILL HERE"}, (120, 90, 60))
             self.assertTrue(target.is_file())
             with Image.open(target) as generated:
                 self.assertEqual(generated.size, CANVAS)
+                self.assertTrue(evaluate(generated, require_accent=False)["passed"])
             self.assertIn("recipe", result)
-            self.assertLessEqual(post.call_count, 2)
-            self.assertEqual(post.call_args.args[0], "https://example.test/v1/images/generations")
-            self.assertEqual(post.call_args.kwargs["json"]["model"], "image-model")
-            self.assertNotIn("files", post.call_args.kwargs)
+            self.assertEqual(target.read_bytes(), second.read_bytes())
 
 
 if __name__ == "__main__":

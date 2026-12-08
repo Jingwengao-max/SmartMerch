@@ -42,7 +42,6 @@ from learned_layout import (
 )
 from main import cutout
 from literary_zine import (
-    configured as literary_ai_configured,
     generate as generate_literary_zine,
     layered_elements as literary_layered_elements,
 )
@@ -434,11 +433,10 @@ def health():
         "status": "ok",
         "copywriterAi": ai_configured(),
         "imageGeneration": image_generation_configured(),
-        "literaryImageAi": literary_ai_configured(),
+        "literaryLocalPaper": True,
         "database": cloud_persistence_configured(),
         "runtimeDirectory": str(RUNTIME_DIR),
         "aiModel": os.getenv("AI_MODEL", "qwen3-vl-plus"),
-        "imageModel": os.getenv("IMAGE_MODEL", "gpt-image-1"),
         "posterDesign": poster_design_available(),
         "layoutModel": layout_model["modelType"],
         "layoutModelVersion": layout_model["modelVersion"],
