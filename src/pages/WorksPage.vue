@@ -71,8 +71,9 @@ watch(
 <template>
   <div class="min-h-screen bg-paper text-ink">
     <section class="px-6 py-24 md:px-10 md:py-32 lg:px-16">
+      <RouterLink to="/" class="btn-link inline-flex text-sm">← 返回首页</RouterLink>
       <!-- 标题 -->
-      <div class="mb-12 md:mb-16">
+      <div class="mb-12 mt-10 md:mb-16">
         <p class="font-mono text-xs uppercase tracking-[0.2em] text-ink-faint">
           My Works — 我的作品
         </p>

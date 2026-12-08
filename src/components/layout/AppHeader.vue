@@ -51,7 +51,6 @@ onBeforeUnmount(() => {
       </RouterLink>
 
       <nav class="hidden items-center gap-8 font-mono text-[11px] uppercase tracking-[0.18em] text-ink-soft md:flex">
-        <a href="#compare" class="transition-colors hover:text-ink">原图与成品</a>
         <a href="#works" class="transition-colors hover:text-ink">作品</a>
         <RouterLink v-if="state.status === 'authed'" to="/works" class="transition-colors hover:text-ink">我的作品</RouterLink>
         <a href="#about" class="transition-colors hover:text-ink">关于</a>

@@ -7,10 +7,10 @@
 
       <div class="col-span-12 md:col-span-8 md:col-start-4">
         <blockquote v-reveal class="font-display text-3xl leading-[1.5] md:text-5xl">
-          “AI 负责降低设计门槛，<br />人负责创造审美。”
+          让每一件商品，<br />都拥有自己的表达。
         </blockquote>
         <p v-reveal="80" class="mt-8 max-w-lg text-base leading-loose text-ink-soft">
-          我们不是把设计交给机器，而是让机器成为你手边的另一位设计师——它提供方向与可能，你来做出选择。
+          从一张普通的产品照片出发，重新构想色彩、场景与构图，让商品的特点被看见，也让它的气质自然流露。
         </p>
         <div v-reveal="140" class="mt-12">
           <RouterLink to="/studio" class="btn-cta">

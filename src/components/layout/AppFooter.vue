@@ -10,8 +10,7 @@
 
       <div class="col-span-6 md:col-span-2 md:col-start-6">
         <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-ink-faint">Index</p>
-        <a href="#compare" class="mt-4 block text-sm text-ink-soft transition-colors hover:text-ink">原图与成品</a>
-        <a href="#works" class="mt-2 block text-sm text-ink-soft transition-colors hover:text-ink">作品</a>
+        <a href="#works" class="mt-4 block text-sm text-ink-soft transition-colors hover:text-ink">作品</a>
         <a href="#about" class="mt-2 block text-sm text-ink-soft transition-colors hover:text-ink">关于</a>
       </div>
 
@@ -26,7 +25,6 @@
     <p
       class="mt-16 flex flex-col gap-2 border-t border-warm-100 pt-6 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-faint sm:flex-row sm:items-center sm:justify-between"
     >
-      <span>© 2026 SmartMerch · 大学生创新项目</span>
       <span>Set in Noto Serif &amp; Noto Sans</span>
     </p>
   </footer>
