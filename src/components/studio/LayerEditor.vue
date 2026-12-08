@@ -295,12 +295,16 @@ function editField(key: keyof PosterElement, value: string) {
   }
   publish()
 }
-function removeSelected() {
-  if (!selected.value) return
+function removeLayer(id: string) {
+  if (!working.value.elements.some((item) => item.id === id)) return
   checkpoint()
-  working.value.elements = working.value.elements.filter((item) => item.id !== selectedId.value)
-  selectedId.value = null
+  working.value.elements = working.value.elements.filter((item) => item.id !== id)
+  if (selectedId.value === id) selectedId.value = null
   publish()
+}
+
+function removeSelected() {
+  if (selectedId.value) removeLayer(selectedId.value)
 }
 
 function startLayerDrag(event: DragEvent, id: string) {
@@ -351,6 +355,11 @@ function finishLayerDrag() {
 function onKeydown(event: KeyboardEvent) {
   const target = event.target
   if (target instanceof HTMLElement && target.matches('input, textarea, select, [contenteditable="true"]')) return
+  if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId.value) {
+    event.preventDefault()
+    removeSelected()
+    return
+  }
   if (!(event.ctrlKey || event.metaKey)) return
   if (event.key.toLowerCase() === 'z') {
     event.preventDefault()
@@ -536,7 +545,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <h3 class="font-display text-lg">图层属性</h3>
             <p class="mt-1 max-w-[210px] truncate text-[11px] text-ink-faint">{{ layerLabel(selected) }}</p>
           </div>
-          <button class="text-xs text-red-700" @click="removeSelected">删除图层</button>
+          <button
+            class="rounded border border-red-300 px-2.5 py-1.5 text-xs text-red-700 transition-colors hover:bg-red-50"
+            title="删除当前图层（Delete / Backspace，可撤销）"
+            @click="removeSelected"
+          >
+            删除图层
+          </button>
         </div>
         <label v-if="selected.type === 'text'" class="mb-3 block text-xs text-ink-soft">
           文字<input class="field-input mt-1" :value="selected.content" @change="editField('content', ($event.target as HTMLInputElement).value)" />
@@ -582,8 +597,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           </span>
         </button>
         <div v-if="layersOpen" class="mt-3 space-y-1">
-          <p class="pb-1 text-[10px] text-ink-faint">按住图层上下拖动可调整前后顺序</p>
-          <button
+          <p class="pb-1 text-[10px] text-ink-faint">拖动调整顺序；点击右侧 × 删除，Ctrl+Z 可撤销</p>
+          <div
             v-for="element in orderedLayers"
             :key="element.id"
             draggable="true"
@@ -593,16 +608,29 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               dragOverLayerId === element.id ? 'border-t-2 border-t-sage' : '',
               draggingLayerId === element.id ? 'opacity-45' : '',
             ]"
-            @click="selectLayer(element.id)"
             @dragstart="startLayerDrag($event, element.id)"
             @dragover="dragOverLayer($event, element.id)"
             @drop="dropLayer($event, element.id)"
             @dragend="finishLayerDrag"
           >
-            <span class="shrink-0 text-ink-faint" aria-hidden="true">⋮⋮</span>
-            <span class="min-w-0 flex-1 truncate" :title="layerLabel(element)">{{ layerLabel(element) }}</span>
-            <span class="shrink-0 text-[10px] text-ink-faint">{{ layerTypeLabel(element.type) }}</span>
-          </button>
+            <button
+              class="flex min-w-0 flex-1 items-center gap-2 text-left"
+              @click="selectLayer(element.id)"
+            >
+              <span class="shrink-0 text-ink-faint" aria-hidden="true">⋮⋮</span>
+              <span class="min-w-0 flex-1 truncate" :title="layerLabel(element)">{{ layerLabel(element) }}</span>
+              <span class="shrink-0 text-[10px] text-ink-faint">{{ layerTypeLabel(element.type) }}</span>
+            </button>
+            <button
+              type="button"
+              draggable="false"
+              class="shrink-0 rounded px-1.5 py-0.5 text-sm leading-none text-ink-faint opacity-60 transition hover:bg-red-50 hover:text-red-700 group-hover:opacity-100"
+              :aria-label="`删除${layerLabel(element)}`"
+              title="删除图层（可撤销）"
+              @pointerdown.stop
+              @click.stop="removeLayer(element.id)"
+            >×</button>
+          </div>
         </div>
       </div>
     </aside>

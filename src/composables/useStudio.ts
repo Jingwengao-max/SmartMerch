@@ -54,8 +54,8 @@ export const styles: Style[] = [
     available: true, bg: '#f5f5f5', fg: '#2b2723',
   },
   {
-    key: 'retro', name: '复古', en: 'Retro',
-    desc: '复古杂志排版、斜切构图与商品轮廓纹样',
+    key: 'retro', name: '漫画', en: 'Comic',
+    desc: '夸张标题、斜切构图与手绘轮廓感',
     available: true, bg: '#f7f0df', fg: '#6f2416',
   },
   {

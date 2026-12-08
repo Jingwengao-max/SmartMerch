@@ -40,6 +40,25 @@ class LiteraryZineTests(unittest.TestCase):
         self.assertEqual(elements[2]["content"], "瓶身上留着一点水汽")
         self.assertTrue(all(element["zIndex"] > 0 for element in elements))
 
+    def test_long_title_is_wrapped_without_clipping_or_covering_note(self):
+        recipe = compile_recipe(
+            {
+                "theme": "冬日山楂",
+                "phrase": "糖壳薄如初雪，咬开是瞬间藏甜的小时候。",
+                "note": "糖衣在光下泛着温润光泽，边缘微翘。",
+            },
+            (210, 52, 30),
+        )
+        elements = typography_elements(recipe)
+        by_id = {element["id"]: element for element in elements}
+        title = by_id["literary-phrase"]
+        note = by_id["literary-note"]
+        lines = title["content"].splitlines()
+        self.assertTrue(all(len(line) <= 9 for line in lines))
+        self.assertLessEqual(len(lines) * title["lineHeight"], title["height"])
+        if title["y"] > 1000:
+            self.assertLessEqual(title["y"] + title["height"], note["y"])
+
     def test_full_layer_stack_keeps_background_product_decor_and_copy_separate(self):
         recipe = compile_recipe(
             {"theme": "雨后玻璃瓶", "phrase": "AFTER RAIN", "note": "瓶身上留着一点水汽"},

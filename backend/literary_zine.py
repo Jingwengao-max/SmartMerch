@@ -5,6 +5,7 @@ from __future__ import annotations
 import colorsys
 import hashlib
 import random
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -68,23 +69,44 @@ def typography_elements(recipe: dict[str, Any]) -> list[dict[str, Any]]:
     """Add exact, editable local type without turning the result into an ad."""
     position = recipe["position"]
     if position in {"center-high", "upper-right third", "right-middle"}:
-        phrase_rect = (78, 1260, 650, 170)
-        note_rect = (78, 1450, 470, 150)
+        phrase_rect = (78, 1240, 650, 230)
+        note_rect = (78, 1510, 470, 150)
         align = "left"
     else:
-        phrase_rect = (350, 105, 650, 170)
-        note_rect = (620, 300, 360, 160)
+        phrase_rect = (350, 105, 650, 230)
+        note_rect = (620, 365, 360, 160)
         align = "right"
-    def wrap_chars(value: str, limit: int) -> str:
+    def wrap_chars(value: str, limit: float) -> str:
         value = value.strip()
-        return "\n".join(value[index:index + limit] for index in range(0, len(value), limit))
+        lines: list[str] = []
+        current = ""
+        current_units = 0.0
+        for character in value:
+            if character.isspace():
+                units = 0.35
+            elif unicodedata.east_asian_width(character) in {"W", "F"}:
+                units = 1.0
+            else:
+                units = 0.55
+            if current and current_units + units > limit:
+                lines.append(current.rstrip())
+                current = character.lstrip()
+                current_units = 0.0 if not current else units
+            else:
+                current += character
+                current_units += units
+        if current:
+            lines.append(current.rstrip())
+        return "\n".join(lines)
 
     phrase = recipe["shortText"] or recipe["theme"]
     note = recipe.get("note") or f"A quiet object note about {recipe['theme']}."
     return [
         {
             "id": "literary-phrase", "type": "text", "role": "title",
-            "content": wrap_chars(phrase, 12), "x": phrase_rect[0], "y": phrase_rect[1],
+            # 62px CJK serif glyphs plus tracking need roughly 64px each.
+            # Nine characters stay safely inside a 650px editor/export box.
+            "content": wrap_chars(phrase, 9), "x": phrase_rect[0], "y": phrase_rect[1],
             "width": phrase_rect[2], "height": phrase_rect[3],
             "rotation": 0, "zIndex": 4, "fontSize": 62, "fontWeight": 500,
             "fontFamily": "serif", "letterSpacing": 1.2, "lineHeight": 72,
