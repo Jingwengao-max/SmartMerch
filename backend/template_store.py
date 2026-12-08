@@ -8,6 +8,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from background_texture import (
+    normalize_intensity,
+    normalize_scale,
+    normalize_texture,
+)
 from template_compiler import normalize_template
 
 
@@ -101,6 +106,18 @@ def validate_template(template: dict[str, Any]) -> None:
     color = (template.get("background") or {}).get("color")
     if color and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(color)):
         raise ValueError("background.color 必须是 #rrggbb。")
+    background = template.get("background") or {}
+    texture = str(background.get("texture", "none"))
+    if texture not in {"none", "paper", "linen", "concrete", "canvas", "grain"}:
+        raise ValueError("background.texture 无效。")
+    if background.get("textureIntensity") is not None:
+        intensity = float(background.get("textureIntensity"))
+        if not 0 <= intensity <= 0.45:
+            raise ValueError("background.textureIntensity 必须在 0 到 0.45 之间。")
+    if background.get("textureScale") is not None:
+        scale = float(background.get("textureScale"))
+        if not 0.5 <= scale <= 4:
+            raise ValueError("background.textureScale 必须在 0.5 到 4 之间。")
 
 
 def save_template(template: dict[str, Any], base_dir: Path,
@@ -116,6 +133,14 @@ def save_template(template: dict[str, Any], base_dir: Path,
     now = datetime.now(timezone.utc).isoformat()
     stored = normalize_template(json.loads(json.dumps(template)))
     stored["templateId"] = resolved_id
+    background = stored.setdefault("background", {})
+    background["texture"] = normalize_texture(background.get("texture", "none"))
+    background["textureIntensity"] = normalize_intensity(
+        background.get("textureIntensity", 0.12)
+    )
+    background["textureScale"] = normalize_scale(
+        background.get("textureScale", 1.0)
+    )
     stored["updatedAt"] = now
     stored.setdefault("createdAt", now)
     temporary = target.with_suffix(".tmp")
@@ -154,6 +179,9 @@ def list_templates(base_dir: Path) -> list[dict[str, Any]]:
             "layerCount": len(template.get("layers", [])),
             "previewUrl": background.get("sourceUrl"),
             "backgroundColor": background.get("color"),
+            "backgroundTexture": background.get("texture", "none"),
+            "backgroundTextureIntensity": background.get("textureIntensity", 0.12),
+            "backgroundTextureScale": background.get("textureScale", 1.0),
             "createdAt": template.get("createdAt"),
             "updatedAt": template.get("updatedAt"),
             "generationPrompt": template.get("generationPrompt", ""),

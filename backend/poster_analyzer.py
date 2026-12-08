@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import uuid
@@ -43,7 +44,7 @@ ANALYSIS_PROMPT = """你是海报版式分析器。只返回一个 JSON 对象�
     {
       "id": "文字使用 text_1，商品使用 product，装饰必须依次使用 decoration_1、decoration_2…",
       "type": "text 或 image",
-      "roleCandidate": "title/subtitle/sellingPoint/price/slogan/footer/badge/product/logo/decoration",
+      "roleCandidate": "title/subtitle/sellingPoint/price/slogan/footer/badge/product/logo/decoration/colorBlock/environmentBackground/geometricPattern/productSupport",
       "description": "装饰只写位置和功能，禁止写具体物品；其他图片元素可写视觉描述",
       "importance": "装饰元素的主次：primary 或 secondary；非装饰元素留空",
       "text": "文字内容，图片元素留空",
@@ -53,7 +54,7 @@ ANALYSIS_PROMPT = """你是海报版式分析器。只返回一个 JSON 对象�
         "right": 1.0,
         "bottom": 1.0
       },
-      "rotation": 0,
+      "rotation": 0.0,
       "zIndex": 1,
       "opacity": 1.0,
       "style": {
@@ -61,7 +62,9 @@ ANALYSIS_PROMPT = """你是海报版式分析器。只返回一个 JSON 对象�
         "fontSize": 48,
         "fontWeight": 700,
         "color": "#rrggbb",
-        "textAlign": "left/center/right"
+        "textAlign": "left/center/right",
+        "writingMode": "horizontal/vertical",
+        "fill": "仅 colorBlock 使用，原色块的 #rrggbb 颜色"
       },
       "confidence": 0.0
     }
@@ -81,6 +84,13 @@ ANALYSIS_PROMPT = """你是海报版式分析器。只返回一个 JSON 对象�
    每个 id 必须对应 observations 中 roleCandidate=decoration 的层。
 10. decoration 的 id 和描述都不能暗示原物品。禁止使用 star、mint、lemon、
     glass 等语义命名，例子只写“主标题上方的装饰物”“主物体右下角的点缀物”。
+11. 必须检查每个文字、商品、Logo 和装饰是否倾斜。rotation 是元素自身矩形相对水平方向
+    的旋转角，顺时针为正、逆时针为负，范围为 -180 到 180；水平元素返回 0。
+    不能因为字段默认值是 0 就忽略明显倾斜。bbox 表示旋转前的元素自身矩形，宽度和高度
+    使用该矩形的宽高；left/top/right/bottom 不是倾斜后外接矩形的四个极值。
+12. 必须判断文字排版方向。普通横排返回 writingMode=horizontal；中文竖排、字从上到下
+    且列从右到左返回 writingMode=vertical。竖排文字仍然按逻辑阅读顺序返回 text，
+    不能为了视觉位置擅自打乱文字顺序。
 """
 
 
@@ -129,6 +139,17 @@ def _normalize_bbox(value: Any) -> list[float] | None:
     ]
 
 
+def _normalize_rotation(value: Any) -> float:
+    try:
+        rotation = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(rotation):
+        return 0.0
+    wrapped = ((rotation + 180) % 360 + 360) % 360 - 180
+    return round(wrapped, 1)
+
+
 def _edge_background_color(path: Path) -> str:
     """Estimate the poster background from its border instead of its content."""
     with Image.open(path) as opened:
@@ -162,6 +183,19 @@ def _edge_background_color(path: Path) -> str:
     return f"#{red:02x}{green:02x}{blue:02x}"
 
 
+def _bbox_average_color(path: Path, bbox: list[float]) -> str:
+    with Image.open(path) as opened:
+        image = ImageOps.exif_transpose(opened).convert("RGB")
+        left = max(0, min(image.width - 1, round(bbox[0] * image.width)))
+        top = max(0, min(image.height - 1, round(bbox[1] * image.height)))
+        right = max(left + 1, min(image.width, round((bbox[0] + bbox[2]) * image.width)))
+        bottom = max(top + 1, min(image.height, round((bbox[1] + bbox[3]) * image.height)))
+        crop = image.crop((left, top, right, bottom))
+    mean = ImageStat.Stat(crop).mean
+    red, green, blue = (max(0, min(255, round(value))) for value in mean)
+    return f"#{red:02x}{green:02x}{blue:02x}"
+
+
 def _font_id(value: Any) -> str:
     category = str(value or "").strip().lower()
     if any(token in category for token in ("serif", "song", "宋")):
@@ -185,13 +219,9 @@ def _normalize_text_style(item: dict[str, Any], bbox: list[float],
     except (TypeError, ValueError):
         estimated_size = 40
     try:
-        font_size = max(12, min(320, int(style.get("fontSize", estimated_size))))
+        font_size = max(8, min(2000, int(style.get("fontSize", estimated_size))))
     except (TypeError, ValueError):
         font_size = estimated_size
-    reported_font_size = font_size
-    box_height = max(1, round(bbox[3] * height))
-    geometry_cap = max(12, round(box_height * 0.95))
-    font_size = min(font_size, geometry_cap)
     try:
         font_weight = max(100, min(900, int(style.get("fontWeight", 700))))
     except (TypeError, ValueError):
@@ -202,21 +232,21 @@ def _normalize_text_style(item: dict[str, Any], bbox: list[float],
     align = str(style.get("textAlign", style.get("align", "left"))).lower()
     if align not in {"left", "center", "right"}:
         align = "left"
+    writing_mode = str(
+        style.get("writingMode", item.get("writingMode", ""))
+    ).strip().lower()
+    if writing_mode not in {"horizontal", "vertical"}:
+        writing_mode = "vertical" if bbox[3] > bbox[2] * 1.6 else "horizontal"
     return {
         "fontId": _font_id(style.get("fontCategory", style.get("fontId"))),
         "fontSize": font_size,
         "referenceFontSize": font_size,
-        "reportedFontSize": reported_font_size,
-        "fontSizeSource": (
-            "vision-clamped-to-bbox"
-            if style.get("fontSize") is not None and reported_font_size > geometry_cap
-            else "vision"
-            if style.get("fontSize") is not None
-            else "estimated-from-bbox"
-        ),
+        "fontSizeSource": "vision" if style.get("fontSize") is not None else "estimated-from-bbox",
+        "preserveReferenceFontSize": True,
         "fontWeight": font_weight,
         "color": color,
         "textAlign": align,
+        "writingMode": writing_mode,
         "lineHeight": max(font_size, int(style.get("lineHeight", round(font_size * 1.18)))),
         "letterSpacing": float(style.get("letterSpacing", 0) or 0),
     }
@@ -346,10 +376,7 @@ def analyze_reference(path: Path) -> dict[str, Any]:
                 public_id = f"{raw_id}_{index + 1}"
         used_ids.add(public_id)
         style = _normalize_text_style(item, bbox, height) if element_type == "text" else {}
-        try:
-            rotation = float(item.get("rotation", 0) or 0)
-        except (TypeError, ValueError):
-            rotation = 0.0
+        rotation = _normalize_rotation(item.get("rotation", 0))
         try:
             z_index = int(item.get("zIndex", index + 1) or index + 1)
         except (TypeError, ValueError):
@@ -378,6 +405,15 @@ def analyze_reference(path: Path) -> dict[str, Any]:
             "zIndex": z_index,
             "opacity": opacity,
             "style": style,
+            "fill": (
+                str(item.get("fill") or style.get("fill") or "").strip()
+                if role_candidate == "colorBlock"
+                else ""
+            ) or (
+                _bbox_average_color(path, bbox)
+                if role_candidate == "colorBlock"
+                else ""
+            ),
             "confidence": max(
                 0.0, min(1.0, float(item.get("confidence", 0.5) or 0.5))
             ),

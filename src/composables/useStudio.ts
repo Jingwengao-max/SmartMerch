@@ -10,6 +10,7 @@ import {
   generateTemplateCopy,
   listPosterTemplates,
   refineCopy,
+  refineCutout,
   refineTemplateCopy,
   translateProductName,
   type CopyFeedback,
@@ -74,10 +75,14 @@ export const genSteps = ['识别商品主体', '寻找视觉方向', '生成场�
 const state = reactive({
   sourceFile: null as File | null,
   image: null as string | null,
+  originalImage: '',
   imageName: '',
   cutoutUrl: '',
+  cutoutFile: null as File | null,
+  cutoutManuallyRefined: false,
   jobId: '',
   removing: false,
+  refiningCutout: false,
   bgRemoved: false,
   analyzing: false,
   translating: false,
@@ -143,14 +148,18 @@ const canNext = computed(() => {
 async function setFile(file: File) {
   if (!file?.type.startsWith('image/')) return
   if (state.image?.startsWith('blob:')) URL.revokeObjectURL(state.image)
+  if (state.originalImage.startsWith('blob:')) URL.revokeObjectURL(state.originalImage)
   // 替换商品图 = 开始新创作：断开与旧作品的关联。
   state.editingWorkId = null
   state.editGeneration++
   Object.assign(state, {
     sourceFile: file,
     image: URL.createObjectURL(file),
+    originalImage: URL.createObjectURL(file),
     imageName: file.name,
     cutoutUrl: '',
+    cutoutFile: null,
+    cutoutManuallyRefined: false,
     bgRemoved: false,
     removing: true,
     analyzing: false,
@@ -167,6 +176,8 @@ async function setFile(file: File) {
       state.jobId = result.jobId
       state.cutoutUrl = assetUrl(result.cutoutUrl)
       state.image = state.cutoutUrl
+      state.cutoutFile = null
+      state.cutoutManuallyRefined = false
       state.bgRemoved = true
     })
     .catch((error: Error) => {
@@ -176,6 +187,35 @@ async function setFile(file: File) {
     .finally(() => (state.removing = false))
 
   await cutoutTask
+}
+
+async function applyManualCutout(keepMask: Blob, eraseMask: Blob) {
+  if (!state.jobId || state.refiningCutout) return
+  state.refiningCutout = true
+  state.error = ''
+  try {
+    const result = await refineCutout({
+      jobId: state.jobId,
+      keepMask,
+      eraseMask,
+    })
+    const response = await fetch(assetUrl(result.cutoutUrl), { cache: 'no-store' })
+    if (!response.ok) throw new Error('读取手动抠图结果失败。')
+    const blob = await response.blob()
+    const safeName = state.imageName.replace(/\.[^.]+$/, '') || 'product'
+    state.cutoutFile = new File([blob], `${safeName}-manual.png`, {
+      type: 'image/png',
+    })
+    state.cutoutUrl = `${assetUrl(result.cutoutUrl)}?v=${Date.now()}`
+    state.image = state.cutoutUrl
+    state.cutoutManuallyRefined = true
+    state.bgRemoved = true
+  } catch (error) {
+    state.error = error instanceof Error ? error.message : '手动抠图失败。'
+    throw error
+  } finally {
+    state.refiningCutout = false
+  }
 }
 
 function next() { if (canNext.value && step.value < 3) step.value++ }
@@ -237,30 +277,23 @@ async function selectDynamicTemplate(templateId: string) {
       .filter((field) => field.type !== 'image')
       .map((field) => {
         const key = String(field.key)
-        const layers = template.layers.filter(
-          (layer) => String(layer.bindTo || '') === key,
-        )
-        const defaults = layers
-          .map((layer) => String(layer.defaultText || ''))
-          .filter(Boolean)
         const isList = field.type === 'list'
         return {
           key,
           label: String(field.label || key),
           kind: isList ? 'list' : 'text',
           maxChars: Number(field.maxChars || 60),
-          maxItems: Number(field.maxItems || Math.max(1, defaults.length)),
+          maxItems: Number(field.maxItems || 1),
           generated: false,
         } as StyleField
       })
     state.copy = Object.fromEntries(state.fields.map((field) => {
-      const layers = template.layers.filter(
-        (layer) => String(layer.bindTo || '') === field.key,
-      )
-      const defaults = layers
-        .map((layer) => String(layer.defaultText || ''))
-        .filter(Boolean)
-      return [field.key, field.kind === 'list' ? defaults : defaults[0] || '']
+      return [
+        field.key,
+        field.kind === 'list'
+          ? Array.from({ length: field.maxItems }, () => '')
+          : '',
+      ]
     })) as CopyVariant
     state.copyByStyle[state.style] = { ...state.copy }
     state.copywriting = []
@@ -386,6 +419,7 @@ function updateEditorDocument(document: PosterDocument) {
 
 async function startGenerate() {
   if (state.generating || !state.sourceFile || !state.style || !hasCopy.value) return
+  const generationImage = state.cutoutFile ?? state.sourceFile
   state.generating = true
   state.generated = false
   state.genStep = 0
@@ -397,7 +431,7 @@ async function startGenerate() {
     if (state.dynamicTemplate) {
       const result = await generateFromPosterTemplate({
         templateId: state.dynamicTemplate.templateId,
-        image: state.sourceFile,
+        image: generationImage,
         content: { ...state.copy },
       })
       state.jobId = result.jobId
@@ -413,7 +447,7 @@ async function startGenerate() {
       return
     }
     const result = await generatePosters({
-      image: state.sourceFile,
+      image: generationImage,
       style: state.style,
       copy: { ...state.copy },
     })
@@ -436,10 +470,13 @@ async function startGenerate() {
 
 function reset() {
   if (state.image?.startsWith('blob:')) URL.revokeObjectURL(state.image)
+  if (state.originalImage.startsWith('blob:')) URL.revokeObjectURL(state.originalImage)
   state.editingWorkId = null
   state.editGeneration++
   Object.assign(state, {
-    sourceFile: null, image: null, imageName: '', cutoutUrl: '', jobId: '', removing: false,
+    sourceFile: null, image: null, originalImage: '', imageName: '', cutoutUrl: '',
+    cutoutFile: null, cutoutManuallyRefined: false, jobId: '', removing: false,
+    refiningCutout: false,
     bgRemoved: false, analyzing: false, translating: false, refiningIndex: -1,
     style: null, fields: [], copy: {}, copyByStyle: {}, copywriting: [],
     dynamicTemplate: null,
@@ -453,6 +490,17 @@ function reset() {
 
 // ── 打开已保存作品 ─────────────────────────────────────────
 let pendingOpenWork: WorkDetail | null = null
+let resumeAfterTemplateEdit = false
+
+function suspendForTemplateEdit() {
+  resumeAfterTemplateEdit = true
+}
+
+function consumeTemplateEditResume() {
+  const shouldResume = resumeAfterTemplateEdit
+  resumeAfterTemplateEdit = false
+  return shouldResume
+}
 
 function setPendingOpenWork(detail: WorkDetail) {
   pendingOpenWork = detail
@@ -480,10 +528,14 @@ async function loadSavedWork(detail: WorkDetail) {
   state.copy = JSON.parse(JSON.stringify(detail.meta?.copy ?? {}))
   state.sourceFile = null
   state.image = null
+  state.originalImage = ''
   state.imageName = ''
   state.cutoutUrl = ''
+  state.cutoutFile = null
+  state.cutoutManuallyRefined = false
   state.jobId = ''
   state.removing = false
+  state.refiningCutout = false
   state.bgRemoved = false
   state.generating = false
   state.genStep = -1
@@ -509,8 +561,10 @@ export function useStudio() {
     loadingTemplateDetail: computed(() => state.loadingTemplateDetail),
     isDynamicTemplate, selectDynamicTemplate, loadDynamicTemplates,
     setFile, next, back, goTo, applyCopywriting, generateCopySuggestions, translateName,
+    applyManualCutout,
     refineCopywriting, selectCandidate, textValue, setText, listValue, setList,
     updateEditorDocument, startGenerate, reset,
     loadSavedWork, setPendingOpenWork, consumePendingOpenWork,
+    suspendForTemplateEdit, consumeTemplateEditResume,
   }
 }

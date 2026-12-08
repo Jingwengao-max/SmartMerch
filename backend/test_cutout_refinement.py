@@ -1,0 +1,85 @@
+import os
+import unittest
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
+
+from cutout_refinement import (
+    alpha_profile,
+    matting_mode,
+    needs_alpha_refinement,
+    refine_cutout_with_masks,
+    soften_alpha_edges,
+)
+
+
+class CutoutRefinementTests(unittest.TestCase):
+    def _binary_cutout(self):
+        image = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+        ImageDraw.Draw(image).ellipse(
+            (30, 30, 169, 169),
+            fill=(100, 80, 70, 255),
+        )
+        return image
+
+    def test_matting_mode_parses_auto_and_explicit_values(self):
+        with patch.dict(os.environ, {"TEST_MATTING": "auto"}, clear=False):
+            self.assertEqual(matting_mode("TEST_MATTING"), "auto")
+        with patch.dict(os.environ, {"TEST_MATTING": "1"}, clear=False):
+            self.assertEqual(matting_mode("TEST_MATTING"), "always")
+        with patch.dict(os.environ, {"TEST_MATTING": "off"}, clear=False):
+            self.assertEqual(matting_mode("TEST_MATTING"), "off")
+
+    def test_binary_mask_needs_matting_but_softened_mask_does_not(self):
+        binary = self._binary_cutout()
+        needs, binary_profile = needs_alpha_refinement(binary)
+        self.assertTrue(needs)
+        self.assertEqual(binary_profile["partialRatio"], 0)
+
+        softened = soften_alpha_edges(binary)
+        needs, soft_profile = needs_alpha_refinement(softened)
+        self.assertFalse(needs)
+        self.assertGreater(soft_profile["partialRatio"], 0)
+        self.assertLess(soft_profile["visibleBorderRatio"], 0.35)
+
+    def test_alpha_profile_reports_visible_ratio_and_border(self):
+        profile = alpha_profile(self._binary_cutout())
+        self.assertGreater(profile["visiblePixels"], 0)
+        self.assertIn("visibleBorderRatio", profile)
+
+    def test_manual_keep_brush_recovers_missing_translucent_area(self):
+        source = Image.new("RGBA", (100, 100), (180, 90, 70, 150))
+        automatic = Image.new("RGBA", (100, 100), (180, 90, 70, 0))
+        automatic.putalpha(Image.new("L", (100, 100), 0))
+        keep = Image.new("L", (100, 100), 0)
+        ImageDraw.Draw(keep).rectangle((50, 0, 99, 99), fill=255)
+        erase = Image.new("L", (100, 100), 0)
+        refined = refine_cutout_with_masks(
+            source,
+            automatic,
+            keep,
+            erase,
+            feather_radius=0,
+        )
+        self.assertEqual(refined.getpixel((75, 50))[3], 150)
+        self.assertEqual(refined.getpixel((25, 50))[3], 0)
+
+    def test_manual_erase_brush_removes_residual_area(self):
+        source = Image.new("RGBA", (100, 100), (180, 90, 70, 255))
+        automatic = source.copy()
+        keep = Image.new("L", (100, 100), 0)
+        erase = Image.new("L", (100, 100), 0)
+        ImageDraw.Draw(erase).rectangle((40, 40, 60, 60), fill=255)
+        refined = refine_cutout_with_masks(
+            source,
+            automatic,
+            keep,
+            erase,
+            feather_radius=0,
+        )
+        self.assertEqual(refined.getpixel((50, 50))[3], 0)
+        self.assertEqual(refined.getpixel((10, 10))[3], 255)
+
+
+if __name__ == "__main__":
+    unittest.main()

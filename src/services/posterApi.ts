@@ -44,6 +44,12 @@ export interface PosterElement {
   opacity?: number
   radius?: number
   blur?: number
+  crop?: {
+    x: number
+    y: number
+    width: number
+    height: number
+  }
   x: number
   y: number
   width: number
@@ -53,7 +59,9 @@ export interface PosterElement {
   fontSize?: number
   referenceFontSize?: number
   fontSizeSource?: 'vision' | 'estimated-from-bbox' | 'vision-clamped-to-bbox' | 'template'
+  preserveReferenceFontSize?: boolean
   fontSelection?: 'auto' | 'manual' | 'fallback'
+  fontScope?: 'title' | 'body'
   fontWeight?: number
   fontFamily?: string
   letterSpacing?: number
@@ -64,7 +72,17 @@ export interface PosterElement {
   flipY?: boolean
   color?: string
   textAlign?: 'left' | 'center' | 'right'
+  writingMode?: 'horizontal' | 'vertical'
   verticalAlign?: 'top' | 'middle' | 'bottom'
+  textFit?: {
+    fits: boolean
+    width: number
+    height: number
+    boxWidth: number
+    boxHeight: number
+    fontSize: number
+    lineHeight: number
+  }
 }
 export interface PosterDocument {
   id: string
@@ -90,6 +108,7 @@ export interface PosterObservation {
   role?: string
   roleCandidate?: string
   description?: string
+  fill?: string
   importance?: 'primary' | 'secondary'
   text?: string
   bbox: [number, number, number, number]
@@ -139,6 +158,9 @@ export interface PosterTemplateSummary {
   layerCount: number
   previewUrl?: string
   backgroundColor?: string
+  backgroundTexture?: string
+  backgroundTextureIntensity?: number
+  backgroundTextureScale?: number
   createdAt?: string
   updatedAt?: string
   generationPrompt?: string
@@ -161,6 +183,27 @@ export async function cutoutProduct(file: File) {
   body.append('image', file)
   return parseResponse<{ jobId: string; imageName: string; cutoutUrl: string }>(
     await fetch(`${API_BASE}/api/cutout`, { method: 'POST', body })
+  )
+}
+
+export async function refineCutout(input: {
+  jobId: string
+  keepMask: Blob
+  eraseMask: Blob
+}) {
+  const body = new FormData()
+  body.append('keep_mask', input.keepMask, 'keep-mask.png')
+  body.append('erase_mask', input.eraseMask, 'erase-mask.png')
+  return parseResponse<{
+    jobId: string
+    cutoutUrl: string
+    productFeatures: Record<string, unknown>
+    manual: boolean
+  }>(
+    await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(input.jobId)}/refine-cutout`, {
+      method: 'POST',
+      body,
+    }),
   )
 }
 

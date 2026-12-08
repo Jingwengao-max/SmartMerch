@@ -23,6 +23,8 @@ from ai_copywriter import (
     refine_with_ai,
     translate_with_ai,
 )
+from background_texture import build_textured_background
+from cutout_refinement import refine_cutout_with_masks
 from font_catalog import public_font_catalog
 from decoration_catalog import (
     LIBRARY_DIR as DECORATION_LIBRARY_DIR,
@@ -57,6 +59,7 @@ from poster_design_source import (
     list_templates as list_poster_design_templates,
     load_template as load_poster_design_template,
 )
+from text_layout import measure_text_layout, measure_vertical_text_layout
 from poster_analyzer import analyze_reference
 from quality_evaluator import evaluate_document
 from style_specs import STYLE_SPECS
@@ -266,6 +269,34 @@ def _document(job_id: str, index: int, template: dict[str, Any], candidate: dict
     return document
 
 
+def _rotated_layer(
+    layer: Image.Image,
+    rotation: float,
+) -> Image.Image:
+    if not rotation:
+        return layer
+    return layer.rotate(
+        -rotation,
+        expand=True,
+        resample=Image.Resampling.BICUBIC,
+    )
+
+
+def _composite_element(
+    poster: Image.Image,
+    layer: Image.Image,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    rotation: float,
+) -> None:
+    rotated = _rotated_layer(layer, rotation)
+    paste_x = round(x + width / 2 - rotated.width / 2)
+    paste_y = round(y + height / 2 - rotated.height / 2)
+    poster.alpha_composite(rotated, (paste_x, paste_y))
+
+
 def _render(document: dict[str, Any], *, works_root: Path | None = None) -> Image.Image:
     canvas = document["canvas"]
     size = (int(canvas["width"]), int(canvas["height"]))
@@ -281,7 +312,23 @@ def _render(document: dict[str, Any], *, works_root: Path | None = None) -> Imag
         width, height = max(1, round(float(element["width"]))), max(1, round(float(element["height"])))
         if element["type"] == "image":
             with Image.open(_asset_path(element["src"], works_root=works_root)) as opened:
-                layer = opened.convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
+                source_layer = opened.convert("RGBA")
+                crop = element.get("crop")
+                if isinstance(crop, dict):
+                    try:
+                        crop_width = max(0.001, min(1.0, float(crop.get("width", 1))))
+                        crop_height = max(0.001, min(1.0, float(crop.get("height", 1))))
+                        crop_x = max(0.0, min(1.0 - crop_width, float(crop.get("x", 0))))
+                        crop_y = max(0.0, min(1.0 - crop_height, float(crop.get("y", 0))))
+                        source_layer = source_layer.crop((
+                            round(crop_x * source_layer.width),
+                            round(crop_y * source_layer.height),
+                            round((crop_x + crop_width) * source_layer.width),
+                            round((crop_y + crop_height) * source_layer.height),
+                        ))
+                    except (TypeError, ValueError):
+                        pass
+                layer = source_layer.resize((width, height), Image.Resampling.LANCZOS)
             if element.get("flipX"):
                 layer = layer.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
             if element.get("flipY"):
@@ -292,16 +339,21 @@ def _render(document: dict[str, Any], *, works_root: Path | None = None) -> Imag
             if opacity < 0.999:
                 alpha = layer.getchannel("A").point(lambda value: round(value * opacity))
                 layer.putalpha(alpha)
+            rotation = float(element.get("rotation", 0))
             if element.get("role") == "product":
                 shadow = Image.new("RGBA", size, (0, 0, 0, 0))
                 silhouette = Image.new("RGBA", layer.size, (40, 28, 34, 0))
                 silhouette.putalpha(layer.getchannel("A").point(lambda value: round(value * 0.16)))
-                shadow.alpha_composite(silhouette, (x + 18, y + 24))
+                silhouette = _rotated_layer(silhouette, rotation)
+                shadow.alpha_composite(
+                    silhouette,
+                    (
+                        round(x + width / 2 - silhouette.width / 2 + 18),
+                        round(y + height / 2 - silhouette.height / 2 + 24),
+                    ),
+                )
                 poster = Image.alpha_composite(poster, shadow.filter(ImageFilter.GaussianBlur(22)))
-            rotation = float(element.get("rotation", 0))
-            if rotation:
-                layer = layer.rotate(-rotation, expand=True, resample=Image.Resampling.BICUBIC)
-            poster.alpha_composite(layer, (x, y))
+            _composite_element(poster, layer, x, y, width, height, rotation)
         elif element["type"] == "shape" and element.get("shape") == "rect":
             fill = str(element.get("fill", "#ffffff"))
             rgb = tuple(int(fill[index:index + 2], 16) for index in (1, 3, 5))
@@ -312,7 +364,15 @@ def _render(document: dict[str, Any], *, works_root: Path | None = None) -> Imag
                 radius=int(element.get("radius", 16)),
                 fill=(*rgb, alpha),
             )
-            poster.alpha_composite(layer, (x, y))
+            _composite_element(
+                poster,
+                layer,
+                x,
+                y,
+                width,
+                height,
+                float(element.get("rotation", 0)),
+            )
         elif element["type"] == "shape" and element.get("shape") == "soft-shadow":
             fill = str(element.get("fill", "#ffffff"))
             rgb = tuple(int(fill[index:index + 2], 16) for index in (1, 3, 5))
@@ -325,7 +385,15 @@ def _render(document: dict[str, Any], *, works_root: Path | None = None) -> Imag
                 (pad, pad, pad + width - 1, pad + height - 1), fill=(*rgb, alpha)
             )
             layer = layer.filter(ImageFilter.GaussianBlur(blur))
-            poster.alpha_composite(layer, (x - pad, y - pad))
+            _composite_element(
+                poster,
+                layer,
+                x - pad,
+                y - pad,
+                width + pad * 2,
+                height + pad * 2,
+                float(element.get("rotation", 0)),
+            )
         elif element["type"] == "shape" and element.get("shape") == "tech-corner":
             fill = str(element.get("fill", "#7e409d"))
             rgb = tuple(int(fill[index:index + 2], 16) for index in (1, 3, 5))
@@ -348,7 +416,15 @@ def _render(document: dict[str, Any], *, works_root: Path | None = None) -> Imag
                 (width / 2 - dot, height / 2 - dot, width / 2 + dot, height / 2 + dot),
                 fill=color,
             )
-            poster.alpha_composite(layer, (x, y))
+            _composite_element(
+                poster,
+                layer,
+                x,
+                y,
+                width,
+                height,
+                float(element.get("rotation", 0)),
+            )
         elif element["type"] == "text":
             layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
             draw = ImageDraw.Draw(layer)
@@ -370,48 +446,113 @@ def _render(document: dict[str, Any], *, works_root: Path | None = None) -> Imag
             else:
                 stroke = 0
             lines = content.splitlines() or [""]
-            total_height = len(lines) * line_height
             vertical_align = element.get("verticalAlign", "top")
-            if vertical_align == "middle":
-                text_y = y + max(0, (height - total_height) // 2)
-            elif vertical_align == "bottom":
-                text_y = y + max(0, height - total_height)
-            else:
-                text_y = y
-            for line_index, line in enumerate(lines):
-                line_spacing = float(
-                    line_spacings[line_index]
-                    if line_index < len(line_spacings)
-                    else spacing
+            if element.get("writingMode") == "vertical":
+                vertical = measure_vertical_text_layout(
+                    draw,
+                    content,
+                    font,
+                    available_height=height,
+                    column_gap=line_height,
+                    letter_spacing=spacing,
+                    stroke_width=stroke,
                 )
-                box = draw.textbbox((0, 0), line, font=font)
-                line_width = box[2] - box[0]
-                span = line_width + line_spacing * max(0, len(line) - 1)
-                if align == "center":
-                    line_x = x + max(0, (width - span) // 2)
-                elif align == "right":
-                    line_x = x + max(0, width - span)
+                if vertical_align == "middle":
+                    block_top = max(0.0, (height - vertical.height) / 2)
+                elif vertical_align == "bottom":
+                    block_top = max(0.0, height - vertical.height)
                 else:
-                    line_x = x
-                line_y = text_y + line_index * line_height - y
-                if line_spacing:
-                    cursor = line_x - x
-                    for character in line:
+                    block_top = 0.0
+                if align == "center":
+                    column_right = max(0.0, (width + vertical.width) / 2)
+                elif align == "right":
+                    column_right = width
+                else:
+                    column_right = vertical.width
+                for column in vertical.columns:
+                    column_left = column_right - column.width
+                    cursor_y = block_top
+                    for character in column.characters:
+                        char_width = character.right - character.left
+                        char_height = character.bottom - character.top
+                        origin_x = (
+                            column_left
+                            + max(0.0, (column.width - char_width) / 2)
+                            - character.left
+                        )
+                        origin_y = cursor_y - character.top
                         draw.text(
-                            (cursor, line_y), character, font=font, fill=color,
+                            (origin_x, origin_y),
+                            character.character,
+                            font=font,
+                            fill=color,
                             stroke_width=stroke, stroke_fill=color,
                         )
-                        cursor += draw.textlength(character, font=font) + line_spacing
+                        cursor_y += max(font.size, char_height) + spacing
+                    column_right = column_left - vertical.column_gap
+            else:
+                layout = measure_text_layout(
+                    draw,
+                    content,
+                    font,
+                    line_height=line_height,
+                    letter_spacing=spacing,
+                    line_spacings=line_spacings,
+                    stroke_width=stroke,
+                )
+                if vertical_align == "middle":
+                    block_top = max(0.0, (height - layout.height) / 2)
+                elif vertical_align == "bottom":
+                    block_top = max(0.0, height - layout.height)
                 else:
-                    draw.text(
-                        (line_x - x, line_y), line, font=font, fill=color,
-                        stroke_width=stroke, stroke_fill=color,
-                    )
+                    block_top = 0.0
+                for line_index, (line, measured) in enumerate(zip(
+                    lines,
+                    layout.lines,
+                )):
+                    span = measured.width
+                    if align == "center":
+                        line_left = max(0.0, (width - span) / 2)
+                    elif align == "right":
+                        line_left = max(0.0, width - span)
+                    else:
+                        line_left = 0.0
+                    line_top = block_top + line_index * layout.line_height
+                    origin_x = line_left - measured.left
+                    origin_y = line_top - measured.top
+                    if measured.cursor_positions:
+                        for character, cursor in zip(
+                            line,
+                            measured.cursor_positions,
+                        ):
+                            draw.text(
+                                (origin_x + cursor, origin_y),
+                                character,
+                                font=font,
+                                fill=color,
+                                stroke_width=stroke, stroke_fill=color,
+                            )
+                    else:
+                        draw.text(
+                            (origin_x, origin_y),
+                            line,
+                            font=font,
+                            fill=color,
+                            stroke_width=stroke, stroke_fill=color,
+                        )
             opacity = max(0.0, min(1.0, float(element.get("opacity", 1))))
             if opacity < 0.999:
                 alpha = layer.getchannel("A").point(lambda value: round(value * opacity))
                 layer.putalpha(alpha)
-            poster.alpha_composite(layer, (x, y))
+            _composite_element(
+                poster,
+                layer,
+                x,
+                y,
+                width,
+                height,
+                float(element.get("rotation", 0)),
+            )
     return poster.convert("RGB")
 
 
@@ -493,7 +634,11 @@ async def cutout_product(image: UploadFile = File(...)):
     source.write_bytes(await image.read())
     try:
         product_path = job_dir / "product_cutout.png"
-        product = cutout(source, product_path)
+        product = cutout(
+            source,
+            product_path,
+            alpha_target=job_dir / "product_alpha.png",
+        )
         features = extract_product_features(product)
         save_job({
             "job_id": job_id,
@@ -509,6 +654,71 @@ async def cutout_product(image: UploadFile = File(...)):
         }
     except Exception as error:
         raise HTTPException(500, f"自动抠图失败：{error}") from error
+
+
+def _job_directory(job_id: str) -> Path:
+    if (
+        len(job_id) != 12
+        or any(character not in "0123456789abcdef" for character in job_id.lower())
+    ):
+        raise HTTPException(400, "无效的任务编号。")
+    job_dir = GENERATED_DIR / job_id
+    if not job_dir.is_dir():
+        raise HTTPException(404, "找不到该任务的商品图片，请重新上传。")
+    return job_dir
+
+
+@app.post("/api/jobs/{job_id}/refine-cutout")
+async def refine_cutout(
+    job_id: str,
+    keep_mask: UploadFile = File(...),
+    erase_mask: UploadFile = File(...),
+):
+    """Apply user-painted keep/erase masks to the full-size automatic alpha."""
+    job_dir = _job_directory(job_id)
+    sources = sorted(
+        path for path in job_dir.glob("source.*")
+        if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+    )
+    if not sources:
+        raise HTTPException(404, "找不到任务原图，请重新上传。")
+    source_path = sources[0]
+    alpha_path = job_dir / "product_alpha.png"
+    try:
+        if not alpha_path.is_file():
+            cutout(
+                source_path,
+                job_dir / "product_cutout.png",
+                alpha_target=alpha_path,
+            )
+        with Image.open(source_path) as opened_source, \
+                Image.open(alpha_path) as opened_auto, \
+                Image.open(io.BytesIO(await keep_mask.read())) as opened_keep, \
+                Image.open(io.BytesIO(await erase_mask.read())) as opened_erase:
+            refined = refine_cutout_with_masks(
+                opened_source.copy(),
+                opened_auto.copy(),
+                opened_keep.copy(),
+                opened_erase.copy(),
+                feather_radius=max(1.0, min(opened_source.size) * 0.0015),
+            )
+        bounds = refined.getchannel("A").getbbox()
+        if not bounds:
+            raise ValueError("涂抹后没有保留任何可见主体。")
+        refined = refined.crop(bounds)
+        output = job_dir / "product_cutout_manual.png"
+        refined.save(output)
+        features = extract_product_features(refined)
+        return {
+            "jobId": job_id,
+            "cutoutUrl": _public(output),
+            "productFeatures": features,
+            "manual": True,
+        }
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(400, f"手动修整抠图失败：{error}") from error
 
 
 @app.get("/api/ai-models")
@@ -1005,7 +1215,14 @@ async def generate_from_dynamic_template(
         background_color = str(
             background_config.get("color") or (palette[0] if palette else "#f5f5f5")
         )
-        background = Image.new("RGB", (width, height), background_color)
+        background = build_textured_background(
+            (width, height),
+            background_color,
+            texture=background_config.get("texture", "none"),
+            intensity=background_config.get("textureIntensity", 0.12),
+            scale=background_config.get("textureScale", 1.0),
+            token=job_id,
+        )
         background.save(background_path, quality=94)
         document = instantiate_template(
             template,
@@ -1081,6 +1298,11 @@ async def generate_from_dynamic_template(
                 ),
                 "",
             )
+        product_context = {
+            "name": product_title or "未提供",
+            "shape": str(product_features.get("shape", "未知")),
+            "mainColorRgb": list(product_features.get("mean_rgb", [])),
+        }
         decoration_plan_path = job_dir / "decoration_plan.json"
         decoration_plan = compose_decoration_prompts(
             style=[
@@ -1094,11 +1316,22 @@ async def generate_from_dynamic_template(
                 "jobId": job_id,
                 "templateId": str(template.get("templateId", template_id)),
             },
+            product_context=product_context,
         )
         slot_prompts = {
-            item["id"]: f"{item['style']}。{item['item']}"
+            item["id"]: item["item"]
             for item in decoration_plan.get("decorations", [])
         }
+        decoration_visual_styles = {
+            item["id"]: item["style"]
+            for item in decoration_plan.get("decorations", [])
+        }
+        for slot in decoration_slots:
+            slot["visualStyle"] = decoration_visual_styles.get(
+                str(slot.get("slotId", "")),
+                "",
+            )
+            slot["product"] = dict(product_context)
         decoration_style = "、".join([
             *[
                 str(value).strip()

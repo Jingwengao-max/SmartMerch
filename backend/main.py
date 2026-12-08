@@ -7,6 +7,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import numpy as np
+
 # rembg -> pymatting imports numba while the module is initialized. Python
 # 3.14's pythoncore installation cannot create numba's source locator cache,
 # so the compatibility flag must be set before any indirect numba import.
@@ -15,11 +17,17 @@ if sys.version_info >= (3, 14):
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
+from cutout_refinement import (
+    matting_mode,
+    needs_alpha_refinement,
+    soften_alpha_edges as _soften_alpha_edges,
+)
 from layout_engine import CANVAS, extract_product_features, fit_text, load_templates, make_candidate
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT_DIR = ROOT / "output"
 _REMBG_SESSION = None
+_REMBG_MODEL = ""
 
 
 def _alpha_bbox_coverage(image: Image.Image) -> float:
@@ -39,30 +47,200 @@ def _needs_background_removal(image: Image.Image) -> bool:
     return _alpha_bbox_coverage(image) > 0.94
 
 
+def _detect_border_background(image: Image.Image) -> tuple[int, int, int] | None:
+    """Detect a uniform studio backdrop from the four outer strips."""
+    rgba = image.convert("RGBA")
+    pixels = np.asarray(rgba, dtype=np.uint8)
+    height, width = pixels.shape[:2]
+    band = max(3, round(min(width, height) * 0.035))
+    sides = (
+        pixels[:band, :],
+        pixels[height - band:, :],
+        pixels[:, :band],
+        pixels[:, width - band:],
+    )
+    visible_sides = [side[side[..., 3] > 16] for side in sides]
+    visible = [side for side in visible_sides if side.size]
+    if not visible:
+        return None
+    samples = np.concatenate(visible, axis=0)
+    if samples.shape[0] / max(1, sum(side.shape[0] * side.shape[1] for side in sides)) < 0.65:
+        return None
+    quantized = samples[:, :3] // 8
+    colors, counts = np.unique(quantized, axis=0, return_counts=True)
+    dominant = colors[int(np.argmax(counts))]
+    in_bin = np.all(quantized == dominant, axis=1)
+    color = tuple(
+        int(round(value))
+        for value in np.median(samples[in_bin, :3], axis=0)
+    )
+    if np.mean(in_bin) < 0.78:
+        return None
+    side_supports = []
+    for side in visible_sides:
+        if not side.size:
+            side_supports.append(0.0)
+            continue
+        delta = side[:, :3].astype(np.int32) - np.asarray(color, dtype=np.int32)
+        side_supports.append(float(np.mean(np.sqrt(np.sum(delta ** 2, axis=1)) <= 48)))
+    return color if sum(value >= 0.65 for value in side_supports) >= 3 else None
+
+
+def _remove_uniform_background(
+    image: Image.Image,
+    background: tuple[int, int, int],
+) -> tuple[Image.Image, int]:
+    """Chroma-key a studio backdrop and decontaminate semi-transparent edges."""
+    rgba = image.convert("RGBA")
+    pixels = np.asarray(rgba, dtype=np.uint8).copy()
+    rgb = pixels[..., :3].astype(np.int32)
+    background_array = np.asarray(background, dtype=np.int32)
+    distance = np.sqrt(np.sum((rgb - background_array) ** 2, axis=-1))
+    original_alpha = pixels[..., 3].astype(np.float32)
+    feather = np.clip((distance - 28.0) / 52.0, 0.0, 1.0)
+    next_alpha = np.rint(original_alpha * feather)
+    alpha_fraction = (next_alpha / 255.0)[..., None]
+    source_rgb = pixels[..., :3].astype(np.float32)
+    safe_alpha = np.maximum(alpha_fraction, 1e-4)
+    foreground = (
+        source_rgb - (1.0 - alpha_fraction) * background_array.astype(np.float32)
+    ) / safe_alpha
+    pixels[..., :3] = np.where(
+        next_alpha[..., None] > 0,
+        np.clip(np.rint(foreground), 0, 255),
+        0,
+    ).astype(np.uint8)
+    pixels[..., 3] = next_alpha.astype(np.uint8)
+    removed = int(np.count_nonzero(original_alpha > 16) - np.count_nonzero(next_alpha > 16))
+    return Image.fromarray(pixels, "RGBA"), removed
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    value = os.getenv(name, "").strip().lower()
+    if not value:
+        return default
+    return value in {"1", "true", "yes", "on"}
+
+
+def _cutout_model_name() -> str:
+    return (
+        os.getenv("PRODUCT_CUTOUT_MODEL", "isnet-general-use").strip()
+        or "isnet-general-use"
+    )
+
+
+def _rembg_model_cached(model: str) -> bool:
+    try:
+        from rembg.sessions import sessions_class
+    except ImportError:
+        return False
+    session_class = next(
+        (item for item in sessions_class if item.name() == model),
+        None,
+    )
+    if session_class is None:
+        return False
+    return session_class.resolve_existing(f"{model}.onnx") is not None
+
+
 def _run_rembg(image: Image.Image) -> Image.Image:
-    global _REMBG_SESSION
+    global _REMBG_MODEL, _REMBG_SESSION
     try:
         from rembg import new_session, remove
     except ImportError as error:
         raise RuntimeError(
             "普通照片需要安装自动抠图依赖：py -m pip install \"rembg[cpu]\""
         ) from error
-    if _REMBG_SESSION is None:
-        _REMBG_SESSION = new_session("u2net")
-    return remove(image, session=_REMBG_SESSION).convert("RGBA")
+    requested = _cutout_model_name()
+    candidates = list(dict.fromkeys([
+        requested,
+        "isnet-general-use",
+        "u2net",
+    ]))
+    if _REMBG_SESSION is None or _REMBG_MODEL != requested:
+        _REMBG_SESSION = None
+        last_error: Exception | None = None
+        for model in candidates:
+            if _rembg_model_cached(model):
+                print(f"正在加载本地抠图模型：{model}", flush=True)
+            else:
+                print(
+                    f"首次使用抠图模型 {model}，正在下载并加载……",
+                    flush=True,
+                )
+            try:
+                _REMBG_SESSION = new_session(model)
+                _REMBG_MODEL = model
+                break
+            except Exception as error:
+                last_error = error
+        if _REMBG_SESSION is None:
+            raise RuntimeError("无法加载商品抠图模型。") from last_error
+    def remove_once(*, alpha_matting: bool, post_process_mask: bool,
+                    vitmatte: bool = False) -> Image.Image:
+        return remove(
+            image,
+            session=_REMBG_SESSION,
+            alpha_matting=alpha_matting,
+            alpha_matting_foreground_threshold=240,
+            alpha_matting_background_threshold=10,
+            alpha_matting_erode_size=8,
+            post_process_mask=post_process_mask,
+            vitmatte=vitmatte,
+            decontaminate=True,
+        ).convert("RGBA")
+
+    if _env_flag("PRODUCT_VITMATTE", False):
+        return remove_once(
+            alpha_matting=False,
+            post_process_mask=False,
+            vitmatte=True,
+        )
+    # A second matting pass is extremely slow on CPU when Numba JIT is
+    # unavailable. ISNet's alpha plus post-processing and a small final blur
+    # are fast enough for interactive upload; users can opt into heavier
+    # matting for transparent/hairy products.
+    mode = matting_mode("PRODUCT_ALPHA_MATTING", "off")
+    if mode == "always":
+        return remove_once(alpha_matting=True, post_process_mask=False)
+    fast = remove_once(
+        alpha_matting=False,
+        post_process_mask=mode == "off",
+    )
+    if mode == "off":
+        return fast
+    needs_refinement, _ = needs_alpha_refinement(fast)
+    if not needs_refinement:
+        return fast
+    return remove_once(alpha_matting=True, post_process_mask=False)
 
 
-def cutout(source, target):
+def cutout(source, target, alpha_target=None):
     """Use genuine cutouts, but rembg images whose transparency is only a margin."""
     with Image.open(source) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGBA")
-    if _needs_background_removal(image):
-        print("正在自动抠图；首次运行需要下载模型……")
-        image = _run_rembg(image)
+    removed_background = _needs_background_removal(image)
+    if removed_background:
+        background = _detect_border_background(image)
+        keyed = None
+        if background is not None:
+            keyed, removed = _remove_uniform_background(image, background)
+            if removed < max(32, round(image.width * image.height * 0.01)):
+                keyed = None
+        if keyed is not None:
+            image = keyed
+        else:
+            image = _run_rembg(image)
     bounds = image.getchannel("A").getbbox()
     if not bounds:
         raise RuntimeError("未识别到商品主体，请换一张主体清晰的图片。")
+    if alpha_target is not None:
+        target_alpha = Path(alpha_target)
+        target_alpha.parent.mkdir(parents=True, exist_ok=True)
+        image.save(target_alpha)
     image = image.crop(bounds)
+    if removed_background:
+        image = _soften_alpha_edges(image)
     target.parent.mkdir(parents=True, exist_ok=True)
     image.save(target)
     return image

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from template_compiler import compile_analysis
 from template_instantiate import instantiate_template
+from text_box import text_box_report
 
 
 ROOT = Path(__file__).resolve().parent
@@ -45,6 +46,41 @@ class TemplateInstantiateTests(unittest.TestCase):
         self.assertEqual(title["opacity"], 0.85)
         self.assertEqual(title["referenceFontSize"], 108)
         self.assertEqual(title["fontSize"], 108)
+
+    def test_rotated_template_layer_produces_rotated_element(self):
+        title_layer = next(
+            layer for layer in self.template["layers"]
+            if layer["id"] == "title"
+        )
+        title_layer["rotation"] = 23.5
+        document = instantiate_template(
+            self.template,
+            {
+                "title": "旋转标题",
+                "feature": "清晰稳定",
+                "footer": "ROTATED",
+            },
+            product_url="/generated/product.png",
+            background_url="/generated/background.jpg",
+        )
+        title = next(item for item in document["elements"] if item["id"] == "title")
+        self.assertEqual(title["rotation"], 23.5)
+
+    def test_vertical_writing_mode_reaches_poster_element(self):
+        title_layer = next(
+            layer for layer in self.template["layers"]
+            if layer["id"] == "title"
+        )
+        title_layer["style"]["writingMode"] = "vertical"
+        document = instantiate_template(
+            self.template,
+            {"title": "上下左右", "feature": "卖点", "footer": "底部"},
+            product_url="/generated/new_product.png",
+            background_url="/generated/background.jpg",
+        )
+        title = next(item for item in document["elements"] if item["id"] == "title")
+        self.assertEqual(title["writingMode"], "vertical")
+        self.assertEqual(title["fontSize"], title["referenceFontSize"])
 
     def test_replaces_product_and_recovers_area_when_aspect_is_very_different(self):
         document = instantiate_template(
@@ -95,6 +131,86 @@ class TemplateInstantiateTests(unittest.TestCase):
         self.assertEqual(document["canvas"]["backgroundColor"], "#123456")
         self.assertNotIn("backgroundImage", document["canvas"])
 
+    def test_color_block_shape_keeps_exact_fill_and_geometry(self):
+        self.template["layers"].append({
+            "id": "color-block",
+            "type": "shape",
+            "role": "colorBlock",
+            "bbox": [0.7, 0.1, 0.2, 0.3],
+            "rotation": 12.5,
+            "zIndex": 3,
+            "opacity": 0.72,
+            "style": {"shape": "rect", "fill": "#416b82"},
+        })
+        document = instantiate_template(
+            self.template,
+            {"title": "新品", "feature": "卖点", "footer": "底部"},
+            product_url="/generated/new_product.png",
+        )
+        block = next(item for item in document["elements"] if item["id"] == "color-block")
+        self.assertEqual(block["type"], "shape")
+        self.assertEqual(block["fill"], "#416b82")
+        self.assertEqual(block["rotation"], 12.5)
+        self.assertAlmostEqual(block["opacity"], 0.72)
+
+    def test_missing_copy_does_not_fall_back_to_reference_poster_text(self):
+        template = json.loads(json.dumps(self.template))
+        title_layer = next(
+            layer for layer in template["layers"] if layer["id"] == "title"
+        )
+        title_layer["defaultText"] = "REFERENCE POSTER BRAND"
+        document = instantiate_template(
+            template,
+            {"feature": "当前商品卖点"},
+            product_url="/generated/new_product.png",
+            background_url="/generated/background.jpg",
+        )
+        self.assertFalse(any(
+            item.get("content") == "REFERENCE POSTER BRAND"
+            for item in document["elements"]
+        ))
+
+    def test_all_non_title_text_uses_one_body_font(self):
+        document = instantiate_template(
+            self.template,
+            {
+                "title": "桌面式智能摄像设备",
+                "feature": "清晰稳定",
+                "footer": "SMART DEVICE",
+            },
+            product_url="/generated/new_product.png",
+            background_url="/generated/background.jpg",
+        )
+        body_texts = [
+            item for item in document["elements"]
+            if item.get("type") == "text" and item.get("fontScope") == "body"
+        ]
+        self.assertTrue(body_texts)
+        self.assertEqual(len({item["fontFamily"] for item in body_texts}), 1)
+        self.assertEqual(
+            body_texts[0]["fontFamily"],
+            document["typography"]["bodyFont"]["fontId"],
+        )
+
+    def test_template_text_keeps_reference_size_and_clips_overflow(self):
+        document = instantiate_template(
+            self.template,
+            {
+                "title": "桌面式智能摄像设备",
+                "feature": "广角覆盖无死角 精准追踪不偏移 日夜清晰",
+                "footer": "SMART HOME CAMERA",
+            },
+            product_url="/generated/new_product.png",
+            background_url="/generated/background.jpg",
+        )
+        title = next(
+            item for item in document["elements"]
+            if item.get("id") == "title"
+        )
+        self.assertTrue(title["preserveReferenceFontSize"])
+        self.assertEqual(title["fontSize"], title["referenceFontSize"])
+        self.assertFalse(text_box_report(title)["fits"])
+
     def test_skips_image_regions_without_extracted_assets(self):
         template = json.loads(json.dumps(self.template))
         template["layers"].append({
@@ -115,7 +231,7 @@ class TemplateInstantiateTests(unittest.TestCase):
             item["id"] == "decoration-placeholder" for item in document["elements"]
         ))
 
-    def test_longer_copy_keeps_reference_size_until_it_must_shrink(self):
+    def test_longer_copy_does_not_shrink_reference_font_size(self):
         document = instantiate_template(
             self.template,
             {
@@ -128,8 +244,7 @@ class TemplateInstantiateTests(unittest.TestCase):
         )
         title = next(item for item in document["elements"] if item["id"] == "title")
         self.assertEqual(title["referenceFontSize"], 108)
-        self.assertLess(title["fontSize"], title["referenceFontSize"])
-        self.assertGreaterEqual(title["fontSize"], 8)
+        self.assertEqual(title["fontSize"], title["referenceFontSize"])
         self.assertLessEqual(len(title["content"].splitlines()), 2)
 
 

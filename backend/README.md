@@ -5,7 +5,7 @@ SmartMerch 的海报生成后端，实现“商品照片 → 自动抠图 → �
 ## 当前功能
 
 - 上传 PNG、JPG、WEBP 商品照片
-- 普通照片通过 rembg 自动抠图，透明 PNG 直接使用
+- 普通照片优先做纯色底键控，复杂背景通过 rembg + BiRefNet Lite 自动抠图，透明 PNG 直接使用
 - 分析商品长宽比、形态、平均色和亮度
 - 从 4 张参考海报的区域标注中训练小样本版式先验
 - 根据新商品的长宽比与主色自动调整商品尺寸、强调色和柔和背景色
@@ -34,6 +34,38 @@ py -m uvicorn api:app --host 127.0.0.1 --port 8000 --reload
 接口文档打开 `http://127.0.0.1:8000/docs`。前后端字段见 `API_CONTRACT.md`。
 
 首次处理普通照片时，rembg可能需要下载抠图模型。透明PNG不需要下载模型。
+
+### 抠图模型与对比
+
+商品默认使用 `isnet-general-use`，兼顾速度和轮廓质量；装饰默认保持
+`birefnet-general-lite`。可通过环境变量切换：
+
+```text
+PRODUCT_CUTOUT_MODEL=isnet-general-use
+DECORATION_REMBG_MODEL=birefnet-general-lite
+PRODUCT_ALPHA_MATTING=off
+DECORATION_ALPHA_MATTING=auto
+PRODUCT_VITMATTE=0
+DECORATION_VITMATTE=0
+```
+
+商品质量优先时可将模型改为 `birefnet-general`，并把 `PRODUCT_ALPHA_MATTING`
+设为 `always`。`bria-rmbg` 对应 RMBG-2.0，
+仅适合在确认其非商业许可要求后用于测试。
+
+商品 alpha matting 默认关闭，只做一次模型推理和快速边缘羽化。当前
+Python 3.14 环境下 Numba JIT 不可用，二次 matting 会让上传等待超过一分钟。
+需要处理玻璃、发丝等极端边缘时再设为 `always`，或使用界面里的手动修整笔刷。
+对透明玻璃、发丝等极端边缘可进一步将 `PRODUCT_VITMATTE` 或
+`DECORATION_VITMATTE` 设为 `1`，但模型首次下载和单次推理都会明显更慢。
+
+准备一组铁丝、镂空、透明边缘和小物件图片后运行：
+
+```powershell
+py scripts/benchmark_cutout_models.py --input D:\cutout-samples --output D:\cutout-benchmark
+```
+
+输出包含每个模型的透明 PNG、耗时/透明度指标和逐图对比图。
 
 ## 动态模板与素材库
 

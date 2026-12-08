@@ -38,22 +38,23 @@ def _endpoint() -> str:
     return f"{url}/chat/completions"
 
 
-SYSTEM_PROMPT = """你是电商海报视觉策划。你会收到五个风格形容词、若干装饰的“功能/类型”，以及商品标题。
+SYSTEM_PROMPT = """你是电商海报装饰规划器。你会收到商品信息、至多五个抽象风格形容词，以及若干装饰槽位的功能、类型、重要度和相对位置。
 
-请先描述整张海报的整体画面，再为每个装饰生成一条可以交给图像生成模型的提示。
+请先简要描述海报氛围，再为每个装饰指定一个具体、单一、可独立绘制的物体或图形。
 
 硬性要求：
-1. style 是形容词，不要把它当成商品。
-2. 装饰 item 必须与商品标题和整体画面相关，只能是单一物体或单一图形；
-   不要出现文字、Logo、水印、边框、拼图、人物，也不要多个主体。
-3. 每个 decoration 的 id 必须原样返回，不能新增、遗漏或改写。
-4. 整体画面描述要包含构图、氛围、光影、材质和视觉重心，2 到 3 句话。
-5. “位置提示”只说明相对标题、商品或画布的位置，以及装饰的主次和功能。
-   它不包含原海报物品信息。禁止猜测或还原原海报中的具体物品，
-   装饰题材必须由当前商品标题和风格重新设计。
+1. style 只写抽象视觉风格形容词；不要写材质、构图、光照方案或具体物体。
+2. item 必须与当前商品和整体氛围相关，只写一个具体物体或图形本身。
+   不写位置、姿态、运动状态、悬浮、内部结构、连接方式或画面构图。
+3. 不要出现文字、Logo、水印、边框、拼图、人物，也不要多个主体。
+4. 每个 decoration 的 id 必须原样返回，不能新增、遗漏或改写。
+5. scene 只描述氛围和视觉重点，2 到 3 句话，不描述构图、材质或具体物体。
+6. 位置提示只用于确定槽位，不得把位置信息重复写进 item。
+7. 禁止猜测或还原参考海报中的品牌、商品、物体、文案和具体装饰。
+   装饰题材只能根据当前商品信息和风格重新设计。
 
 只返回 JSON，不要 Markdown：
-{"scene":"整体画面描述","decorations":[{"id":"dec_1","style":"装饰的视觉风格","item":"具体应该放什么"}]}"""
+{"scene":"整体氛围描述","decorations":[{"id":"decoration_1","style":"抽象视觉风格","item":"具体物体或图形"}]}"""
 
 
 def _fallback(style: list[str], decorations: list[dict[str, Any]],
@@ -108,6 +109,7 @@ def compose_decoration_prompts(
     product_title: str,
     log_path: Path | None = None,
     metadata: dict[str, Any] | None = None,
+    product_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Style/decorations + product title -> overall scene and per-slot prompts."""
     expected = [str(item.get("id", "")) for item in decorations if item.get("id")]
@@ -123,6 +125,7 @@ def compose_decoration_prompts(
     user_text = (
         f"风格形容词：{'、'.join(style[:5]) or '未提供'}\n"
         f"商品标题：{product_title or '未提供'}\n"
+        f"商品信息：{json.dumps(product_context or {}, ensure_ascii=False)}\n"
         "装饰列表：\n" + "\n".join(lines)
     )
 
@@ -137,6 +140,7 @@ def compose_decoration_prompts(
                     "input": {
                         "style": style[:5],
                         "productTitle": product_title,
+                        "productContext": product_context or {},
                         "decorations": decorations,
                     },
                     "request": {

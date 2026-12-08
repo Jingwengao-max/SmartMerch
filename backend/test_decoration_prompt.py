@@ -50,6 +50,11 @@ class DecorationPromptTests(unittest.TestCase):
                     "手工陶瓷杯",
                     log_path=log_path,
                     metadata={"jobId": "job-1"},
+                    product_context={
+                        "name": "手工陶瓷杯",
+                        "shape": "vertical",
+                        "mainColorRgb": [180, 160, 140],
+                    },
                 )
                 logged = json.loads(log_path.read_text(encoding="utf-8"))
         self.assertEqual(result["source"], "text_model")
@@ -57,12 +62,17 @@ class DecorationPromptTests(unittest.TestCase):
         self.assertEqual(result["decorations"][0]["item"], "简化陶瓷杯轮廓")
         self.assertEqual(post.call_args.kwargs["json"]["model"], "text-model")
         self.assertIn(
-            "禁止猜测或还原原海报中的具体物品",
+            "禁止猜测或还原参考海报",
+            post.call_args.kwargs["json"]["messages"][0]["content"],
+        )
+        self.assertIn(
+            "不要写材质、构图",
             post.call_args.kwargs["json"]["messages"][0]["content"],
         )
         self.assertEqual(logged["metadata"]["jobId"], "job-1")
         self.assertEqual(logged["result"]["decorations"][0]["id"], "decoration_1")
         self.assertIn("手工陶瓷杯", logged["request"]["userPrompt"])
+        self.assertIn('"shape": "vertical"', logged["request"]["userPrompt"])
 
     def test_missing_decoration_falls_back(self):
         payload = {

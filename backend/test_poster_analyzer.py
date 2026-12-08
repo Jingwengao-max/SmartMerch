@@ -6,9 +6,11 @@ from unittest.mock import patch
 from PIL import Image
 
 from poster_analyzer import (
+    ANALYSIS_PROMPT,
     analyze_reference,
     _edge_background_color,
     _normalize_bbox,
+    _normalize_rotation,
     _normalize_text_style,
     _prepare_vision_image,
 )
@@ -40,6 +42,19 @@ class PosterAnalyzerTests(unittest.TestCase):
         self.assertIsNone(_normalize_bbox([0.4, 0.4, 0.4, 0.7]))
         self.assertIsNone(_normalize_bbox("bad"))
 
+    def test_prompt_requires_rotation_detection(self):
+        self.assertIn("必须检查每个文字、商品、Logo 和装饰是否倾斜", ANALYSIS_PROMPT)
+        self.assertIn("顺时针为正、逆时针为负", ANALYSIS_PROMPT)
+        self.assertIn("bbox 表示旋转前的元素自身矩形", ANALYSIS_PROMPT)
+        self.assertIn("colorBlock/environmentBackground", ANALYSIS_PROMPT)
+        self.assertIn("geometricPattern/productSupport", ANALYSIS_PROMPT)
+
+    def test_rotation_is_wrapped_to_signed_degrees(self):
+        self.assertEqual(_normalize_rotation(-17.54), -17.5)
+        self.assertEqual(_normalize_rotation(370), 10.0)
+        self.assertEqual(_normalize_rotation(180), -180.0)
+        self.assertEqual(_normalize_rotation("bad"), 0.0)
+
     def test_text_style_is_normalized_for_editor(self):
         style = _normalize_text_style({
             "style": {
@@ -57,6 +72,14 @@ class PosterAnalyzerTests(unittest.TestCase):
         self.assertEqual(style["fontWeight"], 900)
         self.assertEqual(style["color"], "#c64c22")
         self.assertEqual(style["textAlign"], "center")
+        self.assertEqual(style["writingMode"], "horizontal")
+
+    def test_narrow_tall_text_box_defaults_to_vertical_writing(self):
+        style = _normalize_text_style({
+            "style": {"fontSize": 80},
+        }, [0.1, 0.1, 0.12, 0.55], 1440)
+        self.assertEqual(style["writingMode"], "vertical")
+        self.assertEqual(style["fontSize"], 80)
 
     def test_prepares_downscaled_vision_copy(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -96,6 +119,7 @@ class PosterAnalyzerTests(unittest.TestCase):
                         "roleCandidate": "title",
                         "text": "气泡青柠",
                         "bbox": {"left": 0.06, "top": 0.09, "right": 0.9, "bottom": 0.3},
+                        "rotation": 370,
                     },
                     {
                         "id": "product",
@@ -137,6 +161,11 @@ class PosterAnalyzerTests(unittest.TestCase):
             for item in analysis["observations"]
             if item["roleCandidate"] == "decoration"
         ))
+        title = next(
+            item for item in analysis["observations"]
+            if item["roleCandidate"] == "title"
+        )
+        self.assertEqual(title["rotation"], 10.0)
 
     def test_estimates_background_from_border_pixels(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -148,6 +177,29 @@ class PosterAnalyzerTests(unittest.TestCase):
             image.save(source)
             color = _edge_background_color(source)
             self.assertEqual(color, "#f6efda")
+
+    def test_color_block_samples_original_fill_color(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "poster.png"
+            Image.new("RGB", (120, 160), (51, 102, 153)).save(source)
+            raw = {
+                "style": {
+                    "adjectives": ["简洁", "平静", "现代", "克制", "清晰"],
+                    "palette": ["#336699"],
+                },
+                "background": {"color": "#ffffff"},
+                "decorations": [],
+                "observations": [{
+                    "id": "block",
+                    "type": "image",
+                    "roleCandidate": "colorBlock",
+                    "bbox": {"left": 0.2, "top": 0.2, "right": 0.6, "bottom": 0.5},
+                }],
+            }
+            with patch("poster_analyzer.ai_configured", return_value=True), \
+                    patch("poster_analyzer._call_vision", return_value=raw):
+                analysis = analyze_reference(source)
+        self.assertEqual(analysis["observations"][0]["fill"], "#336699")
 
 
 if __name__ == "__main__":

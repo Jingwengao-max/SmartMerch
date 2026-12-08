@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { assetUrl, renderPoster, type PosterDocument, type PosterElement } from '@/services/posterApi'
 import { FONT_GROUPS, fontStack, resolveFontId } from '@/data/fonts'
 import { useWorks } from '@/composables/useWorks'
+import { fitTextElementToBox, normalizeTextElements } from '@/utils/textBox'
+import ImageCropDialog from './ImageCropDialog.vue'
 
 const props = defineProps<{ document: PosterDocument }>()
 const emit = defineEmits<{ 'update:document': [value: PosterDocument] }>()
@@ -11,8 +13,21 @@ const { state: worksState, isDirty, requestSave } = useWorks()
 
 type Guide = { axis: 'x' | 'y'; position: number }
 type GeometryField = { key: 'x' | 'y' | 'width' | 'height'; label: string }
+type ResizeDirection = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 
 const SNAP_THRESHOLD = 8
+const MIN_ELEMENT_SIZE = 30
+const RESIZE_HANDLES: Array<{ direction: ResizeDirection; className: string }> = [
+  { direction: 'nw', className: '-left-1.5 -top-1.5 cursor-nwse-resize' },
+  { direction: 'n', className: 'left-1/2 -top-1.5 -translate-x-1/2 cursor-ns-resize' },
+  { direction: 'ne', className: '-right-1.5 -top-1.5 cursor-nesw-resize' },
+  { direction: 'e', className: '-right-1.5 top-1/2 -translate-y-1/2 cursor-ew-resize' },
+  { direction: 'se', className: '-right-1.5 -bottom-1.5 cursor-nwse-resize' },
+  { direction: 's', className: 'left-1/2 -bottom-1.5 -translate-x-1/2 cursor-ns-resize' },
+  { direction: 'sw', className: '-left-1.5 -bottom-1.5 cursor-nesw-resize' },
+  { direction: 'w', className: '-left-1.5 top-1/2 -translate-y-1/2 cursor-ew-resize' },
+]
+const TITLE_ROLES = new Set(['title', 'heroTitle', 'name'])
 const ROLE_LABELS: Record<string, string> = {
   product: '商品主体',
   'product-reflection': '商品倒影',
@@ -51,20 +66,33 @@ const history = ref<PosterDocument[]>([])
 const future = ref<PosterDocument[]>([])
 const guides = ref<Guide[]>([])
 const layersOpen = ref(false)
+const cropOpen = ref(false)
 const draggingLayerId = ref<string | null>(null)
 const dragOverLayerId = ref<string | null>(null)
 const exporting = ref(false)
 const error = ref('')
+const canvasRef = ref<HTMLElement | null>(null)
 const scale = computed(() => Math.min(0.4, 540 / working.value.canvas.height))
 const selected = computed(() => working.value.elements.find((item) => item.id === selectedId.value) ?? null)
 const selectedFontId = computed(() => resolveFontId(selected.value?.fontFamily))
 const orderedLayers = computed(() => [...working.value.elements].sort((a, b) => b.zIndex - a.zIndex))
+const overlappingLayers = computed(() => {
+  if (!selected.value) return []
+  const activeBounds = rotatedBounds(selected.value)
+  return working.value.elements
+    .filter((element) => (
+      element.id !== selected.value?.id
+      && overlaps(activeBounds, rotatedBounds(element))
+    ))
+    .sort((a, b) => b.zIndex - a.zIndex)
+})
 
 watch(() => props.document, (value) => {
   // Our own edits are also emitted back through the parent. Only replace local
   // state when the parent supplied a genuinely different document.
   if (JSON.stringify(value) === JSON.stringify(working.value)) return
   working.value = clone(value)
+  normalizeTextElements(working.value.elements)
   selectedId.value = null
   history.value = []
   future.value = []
@@ -111,6 +139,12 @@ function layerTypeLabel(type: PosterElement['type']) {
   return TYPE_LABELS[type]
 }
 
+function isTitleElement(element: PosterElement | null) {
+  if (!element || element.type !== 'text') return false
+  const role = String(element.role || '').replace(/-(?:shadow|emboss)$/, '')
+  return TITLE_ROLES.has(role)
+}
+
 function isJustifiedLine(element: PosterElement, index: number) {
   if (element.lineAlignments) return element.lineAlignments[index] === 'justify'
   return !!element.lineSpacings
@@ -149,25 +183,6 @@ function snapCoordinate(start: number, size: number, targets: number[]) {
     : { value: start, guide: null }
 }
 
-function snapSize(start: number, size: number, maxSize: number, targets: number[]) {
-  let bestDelta = SNAP_THRESHOLD + 1
-  let guidePosition: number | null = null
-  for (const target of targets) {
-    const delta = target - (start + size)
-    if (Math.abs(delta) < Math.abs(bestDelta)) {
-      bestDelta = delta
-      guidePosition = target
-    }
-  }
-  if (Math.abs(bestDelta) > SNAP_THRESHOLD || guidePosition === null) {
-    return { value: size, guide: null }
-  }
-  return {
-    value: Math.max(30, Math.min(maxSize - start, size + bestDelta)),
-    guide: guidePosition,
-  }
-}
-
 function syncGuides(xGuide: number | null, yGuide: number | null) {
   guides.value = [
     ...(xGuide === null ? [] : [{ axis: 'x' as const, position: xGuide }]),
@@ -194,8 +209,64 @@ function guideStyle(guide: Guide) {
   }
 }
 
+function rotatedBounds(element: PosterElement) {
+  const angle = Number(element.rotation || 0) * Math.PI / 180
+  const cosine = Math.abs(Math.cos(angle))
+  const sine = Math.abs(Math.sin(angle))
+  const halfWidth = (element.width * cosine + element.height * sine) / 2
+  const halfHeight = (element.width * sine + element.height * cosine) / 2
+  const centerX = element.x + element.width / 2
+  const centerY = element.y + element.height / 2
+  return {
+    left: centerX - halfWidth,
+    right: centerX + halfWidth,
+    top: centerY - halfHeight,
+    bottom: centerY + halfHeight,
+  }
+}
+
+function overlaps(
+  first: { left: number; right: number; top: number; bottom: number },
+  second: { left: number; right: number; top: number; bottom: number },
+) {
+  const width = Math.min(first.right, second.right) - Math.max(first.left, second.left)
+  const height = Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top)
+  return width > 0.5 && height > 0.5
+}
+
+function pointInsideElement(event: PointerEvent, element: PosterElement) {
+  const canvas = canvasRef.value
+  if (!canvas) return false
+  const bounds = canvas.getBoundingClientRect()
+  const x = (event.clientX - bounds.left) / scale.value
+  const y = (event.clientY - bounds.top) / scale.value
+  const angle = -Number(element.rotation || 0) * Math.PI / 180
+  const centerX = element.x + element.width / 2
+  const centerY = element.y + element.height / 2
+  const dx = x - centerX
+  const dy = y - centerY
+  const localX = dx * Math.cos(angle) - dy * Math.sin(angle)
+  const localY = dx * Math.sin(angle) + dy * Math.cos(angle)
+  return Math.abs(localX) <= element.width / 2 && Math.abs(localY) <= element.height / 2
+}
+
+function beginElementInteraction(event: PointerEvent, hitElement: PosterElement) {
+  if (event.button !== 0) return
+  const active = selected.value
+  if (
+    active
+    && active.id !== hitElement.id
+    && pointInsideElement(event, active)
+  ) {
+    startDrag(event, active)
+    return
+  }
+  startDrag(event, hitElement)
+}
+
 function startDrag(event: PointerEvent, element: PosterElement) {
-  if ((event.target as HTMLElement).dataset.resize) return
+  const control = event.target as HTMLElement
+  if (control.dataset.resize || control.dataset.rotate) return
   event.preventDefault()
   selectedId.value = element.id
   const startX = event.clientX
@@ -241,34 +312,76 @@ function startDrag(event: PointerEvent, element: PosterElement) {
   window.addEventListener('pointercancel', end)
 }
 
-function startResize(event: PointerEvent, element: PosterElement) {
+function startResize(
+  event: PointerEvent,
+  element: PosterElement,
+  direction: ResizeDirection,
+) {
   event.preventDefault()
   event.stopPropagation()
   selectedId.value = element.id
   const startX = event.clientX
   const startY = event.clientY
+  const originX = element.x
+  const originY = element.y
   const originWidth = element.width
   const originHeight = element.height
+  const rotation = Number(element.rotation || 0) * Math.PI / 180
+  const cosine = Math.cos(rotation)
+  const sine = Math.sin(rotation)
   let changed = false
   const move = (next: PointerEvent) => {
-    const rawWidth = Math.max(30, originWidth + (next.clientX - startX) / scale.value)
-    const rawHeight = Math.max(30, originHeight + (next.clientY - startY) / scale.value)
-    const snappedWidth = snapSize(
-      element.x, rawWidth, working.value.canvas.width, snapTargets('x', element.id),
-    )
-    const snappedHeight = snapSize(
-      element.y, rawHeight, working.value.canvas.height, snapTargets('y', element.id),
-    )
-    const width = Math.round(snappedWidth.value)
-    const height = Math.round(snappedHeight.value)
+    const deltaX = (next.clientX - startX) / scale.value
+    const deltaY = (next.clientY - startY) / scale.value
+    const localX = deltaX * cosine + deltaY * sine
+    const localY = -deltaX * sine + deltaY * cosine
+    const movesWest = direction.includes('w')
+    const movesEast = direction.includes('e')
+    const movesNorth = direction.includes('n')
+    const movesSouth = direction.includes('s')
+    const leftDelta = movesWest ? localX : 0
+    const rightDelta = movesEast ? localX : 0
+    const topDelta = movesNorth ? localY : 0
+    const bottomDelta = movesSouth ? localY : 0
+    const width = Math.round(Math.max(
+      MIN_ELEMENT_SIZE,
+      Math.min(
+        working.value.canvas.width,
+        originWidth + rightDelta - leftDelta,
+      ),
+    ))
+    const height = Math.round(Math.max(
+      MIN_ELEMENT_SIZE,
+      Math.min(
+        working.value.canvas.height,
+        originHeight + bottomDelta - topDelta,
+      ),
+    ))
+    const centerLocalX = (leftDelta + rightDelta) / 2
+    const centerLocalY = (topDelta + bottomDelta) / 2
+    const centerDeltaX = centerLocalX * cosine - centerLocalY * sine
+    const centerDeltaY = centerLocalX * sine + centerLocalY * cosine
+    const centerX = originX + originWidth / 2 + centerDeltaX
+    const centerY = originY + originHeight / 2 + centerDeltaY
+    const x = Math.round(Math.max(
+      0,
+      Math.min(working.value.canvas.width - width, centerX - width / 2),
+    ))
+    const y = Math.round(Math.max(
+      0,
+      Math.min(working.value.canvas.height - height, centerY - height / 2),
+    ))
     if (!changed && (width !== originWidth || height !== originHeight)) {
       checkpoint()
       changed = true
     }
     if (!changed) return
+    element.x = x
+    element.y = y
     element.width = width
     element.height = height
-    syncGuides(snappedWidth.guide, snappedHeight.guide)
+    if (element.type === 'text') fitTextElementToBox(element)
+    guides.value = []
   }
   const end = () => {
     window.removeEventListener('pointermove', move)
@@ -282,16 +395,89 @@ function startResize(event: PointerEvent, element: PosterElement) {
   window.addEventListener('pointercancel', end)
 }
 
+function startRotate(event: PointerEvent, element: PosterElement) {
+  event.preventDefault()
+  event.stopPropagation()
+  selectedId.value = element.id
+  const bounds = canvasRef.value?.getBoundingClientRect()
+  if (!bounds) return
+  const centerX = bounds.left + (element.x + element.width / 2) * scale.value
+  const centerY = bounds.top + (element.y + element.height / 2) * scale.value
+  const startAngle = Math.atan2(
+    event.clientY - centerY,
+    event.clientX - centerX,
+  ) * 180 / Math.PI
+  const initialRotation = Number(element.rotation || 0)
+  let changed = false
+  const move = (next: PointerEvent) => {
+    const angle = Math.atan2(
+      next.clientY - centerY,
+      next.clientX - centerX,
+    ) * 180 / Math.PI
+    let rotation = initialRotation + angle - startAngle
+    if (next.shiftKey) rotation = Math.round(rotation / 15) * 15
+    rotation = ((rotation + 180) % 360 + 360) % 360 - 180
+    rotation = Math.round(rotation * 10) / 10
+    if (!changed && rotation !== initialRotation) {
+      checkpoint()
+      changed = true
+    }
+    if (!changed) return
+    element.rotation = rotation
+  }
+  const end = () => {
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', end)
+    window.removeEventListener('pointercancel', end)
+    if (changed) publish()
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', end)
+  window.addEventListener('pointercancel', end)
+}
+
+function normalizeRotation(value: number) {
+  const wrapped = ((value + 180) % 360 + 360) % 360 - 180
+  return Math.round(wrapped * 10) / 10
+}
+
 function editField(key: keyof PosterElement, value: string) {
   if (!selected.value) return
-  const numeric = ['x', 'y', 'width', 'height', 'fontSize'].includes(key)
-  const nextValue = numeric ? Number(value) : value
+  const numeric = ['x', 'y', 'width', 'height', 'fontSize', 'rotation'].includes(key)
+  const parsedValue = numeric ? Number(value) : value
+  const nextValue = key === 'rotation' && Number.isFinite(parsedValue)
+    ? normalizeRotation(Number(parsedValue))
+    : parsedValue
   if ((selected.value as Record<string, unknown>)[key] === nextValue) return
-  if (numeric && (!Number.isFinite(nextValue) || Number(nextValue) < 0)) return
+  if (
+    numeric
+    && (!Number.isFinite(nextValue) || (key !== 'rotation' && Number(nextValue) < 0))
+  ) return
   checkpoint()
-  ;(selected.value as Record<string, unknown>)[key] = nextValue
   if (key === 'fontFamily') {
-    ;(selected.value as Record<string, unknown>).fontSelection = 'manual'
+    if (isTitleElement(selected.value)) {
+      ;(selected.value as Record<string, unknown>).fontFamily = nextValue
+      ;(selected.value as Record<string, unknown>).fontSelection = 'manual'
+    } else {
+      for (const element of working.value.elements) {
+        if (element.type !== 'text' || isTitleElement(element)) continue
+        element.fontFamily = String(nextValue)
+        element.fontSelection = 'manual'
+      }
+    }
+  } else {
+    ;(selected.value as Record<string, unknown>)[key] = nextValue
+  }
+  if (selected.value.type === 'text') {
+    if (key === 'fontFamily' && !isTitleElement(selected.value)) {
+      for (const element of working.value.elements) {
+        if (element.type === 'text' && !isTitleElement(element)) {
+          fitTextElementToBox(element)
+        }
+      }
+    } else {
+      fitTextElementToBox(selected.value)
+    }
   }
   publish()
 }
@@ -305,6 +491,35 @@ function removeLayer(id: string) {
 
 function removeSelected() {
   if (selectedId.value) removeLayer(selectedId.value)
+}
+
+function imageCropStyle(element: PosterElement) {
+  const crop = element.crop ?? { x: 0, y: 0, width: 1, height: 1 }
+  const width = Math.max(0.01, Math.min(1, Number(crop.width)))
+  const height = Math.max(0.01, Math.min(1, Number(crop.height)))
+  const x = Math.max(0, Math.min(1 - width, Number(crop.x)))
+  const y = Math.max(0, Math.min(1 - height, Number(crop.y)))
+  return {
+    width: `${100 / width}%`,
+    height: `${100 / height}%`,
+    left: `${-(x / width) * 100}%`,
+    top: `${-(y / height) * 100}%`,
+  }
+}
+
+function applyImageCrop(crop: { x: number; y: number; width: number; height: number }) {
+  if (!selected.value || selected.value.type !== 'image') return
+  checkpoint()
+  selected.value.crop = crop
+  cropOpen.value = false
+  publish()
+}
+
+function restoreFullImage() {
+  if (!selected.value || selected.value.type !== 'image') return
+  checkpoint()
+  delete selected.value.crop
+  publish()
 }
 
 function startLayerDrag(event: DragEvent, id: string) {
@@ -395,7 +610,13 @@ async function download() {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  void document.fonts?.ready.then(() => {
+    normalizeTextElements(working.value.elements)
+    publish()
+  })
+})
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
@@ -421,6 +642,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       </div>
       <div class="flex justify-center overflow-auto bg-warm-100 p-4">
         <div
+          ref="canvasRef"
           class="relative shrink-0 overflow-hidden bg-white shadow-lg"
           :style="{
             width: `${working.canvas.width * scale}px`,
@@ -435,13 +657,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             v-for="element in working.elements"
             :key="element.id"
             class="absolute cursor-move select-none"
-            :class="selectedId === element.id ? 'outline outline-2 outline-sage' : ''"
             :style="{
               left: `${element.x * scale}px`, top: `${element.y * scale}px`,
               width: `${element.width * scale}px`, height: `${element.height * scale}px`,
               zIndex: element.zIndex, transform: `rotate(${element.rotation || 0}deg)`,
             }"
-            @pointerdown="startDrag($event, element)"
+            @pointerdown="beginElementInteraction($event, element)"
           >
             <div
               v-if="element.type === 'shape' && element.shape === 'tech-corner'"
@@ -473,20 +694,40 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 borderRadius: `${(element.radius || 0) * scale}px`,
               }"
             ></div>
-            <img
+            <div
               v-else-if="element.type === 'image'"
-              :src="assetUrl(element.src)"
-              alt="图层"
-              class="h-full w-full object-contain pointer-events-none"
+              class="pointer-events-none relative h-full w-full overflow-hidden"
+            >
+              <img
+                :src="assetUrl(element.src)"
+                alt="图层"
+                class="absolute max-w-none"
+                :style="{
+                  ...imageCropStyle(element),
+                  opacity: element.opacity ?? 1,
+                  filter: element.blur ? `blur(${element.blur * scale}px)` : undefined,
+                  transform: `${element.flipX ? 'scaleX(-1)' : ''} ${element.flipY ? 'scaleY(-1)' : ''}`.trim() || undefined,
+                }"
+              />
+            </div>
+            <div
+              v-else-if="element.writingMode === 'vertical'"
+              class="h-full w-full overflow-hidden whitespace-pre-wrap"
               :style="{
+                fontSize: `${(element.fontSize || 40) * scale}px`,
+                fontWeight: element.fontWeight || 400,
+                fontFamily: fontStack(element.fontFamily),
+                color: element.color || '#222',
                 opacity: element.opacity ?? 1,
-                filter: element.blur ? `blur(${element.blur * scale}px)` : undefined,
-                transform: `${element.flipX ? 'scaleX(-1)' : ''} ${element.flipY ? 'scaleY(-1)' : ''}`.trim() || undefined,
+                writingMode: 'vertical-rl',
+                textOrientation: 'upright',
+                lineHeight: element.lineHeight ? `${element.lineHeight * scale}px` : undefined,
+                textAlign: element.textAlign || 'left',
               }"
-            />
+            >{{ element.content }}</div>
             <div
               v-else
-              class="flex h-full w-full flex-col leading-[1.18]"
+              class="flex h-full w-full flex-col overflow-hidden leading-[1.18]"
               :style="{
                 fontSize: `${(element.fontSize || 40) * scale}px`,
                 fontWeight: element.fontWeight || 400,
@@ -518,13 +759,36 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 <template v-else>{{ line }}</template>
               </div>
             </div>
+          </div>
+          <div
+            v-if="selected"
+            data-resize="true"
+            class="pointer-events-none absolute outline outline-2 outline-sage"
+            :style="{
+              left: `${selected.x * scale}px`,
+              top: `${selected.y * scale}px`,
+              width: `${selected.width * scale}px`,
+              height: `${selected.height * scale}px`,
+              zIndex: 100000,
+              transform: `rotate(${selected.rotation || 0}deg)`,
+            }"
+          >
+            <span class="absolute left-1/2 top-0 h-6 w-px -translate-x-1/2 -translate-y-full bg-sage/80"></span>
             <button
-              v-if="selectedId === element.id"
+              v-for="handle in RESIZE_HANDLES"
+              :key="handle.direction"
               data-resize="true"
-              class="absolute -bottom-2 -right-2 z-50 h-3.5 w-3.5 rounded-full border-2 border-sage bg-white"
-              aria-label="缩放图层"
-              @pointerdown="startResize($event, element)"
+              class="pointer-events-auto absolute h-3.5 w-3.5 rounded-full border-2 border-sage bg-white shadow-sm"
+              :class="handle.className"
+              :aria-label="`${handle.direction} 方向伸缩`"
+              @pointerdown.stop="startResize($event, selected, handle.direction)"
             ></button>
+            <button
+              data-rotate="true"
+              class="pointer-events-auto absolute left-1/2 top-0 flex h-4 w-4 -translate-x-1/2 -translate-y-[calc(100%+1.5rem)] items-center justify-center rounded-full border-2 border-sage bg-white text-[10px] text-sage shadow-sm cursor-grab active:cursor-grabbing"
+              aria-label="旋转图层，按住 Shift 以 15 度吸附"
+              @pointerdown.stop="startRotate($event, selected)"
+            >↻</button>
           </div>
           <div
             v-for="(guide, index) in guides"
@@ -544,6 +808,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <div>
             <h3 class="font-display text-lg">图层属性</h3>
             <p class="mt-1 max-w-[210px] truncate text-[11px] text-ink-faint">{{ layerLabel(selected) }}</p>
+            <p
+              v-if="selected.type === 'text' && selected.textFit && !selected.textFit.fits"
+              class="mt-1 text-[10px] text-red-700"
+            >
+              文字仍超出 JSON 框，请扩大文本框或减少内容
+            </p>
           </div>
           <button
             class="rounded border border-red-300 px-2.5 py-1.5 text-xs text-red-700 transition-colors hover:bg-red-50"
@@ -552,6 +822,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           >
             删除图层
           </button>
+        </div>
+        <div class="mb-4 border border-warm-300 bg-warm-100/60 p-3">
+          <div class="flex items-center justify-between">
+            <h4 class="font-display text-sm">重叠组分</h4>
+            <span class="font-mono text-[10px] text-ink-faint">{{ overlappingLayers.length }}</span>
+          </div>
+          <p v-if="!overlappingLayers.length" class="mt-2 text-[10px] text-ink-faint">
+            当前图层没有重叠的其它组分
+          </p>
+          <div v-else class="mt-2 space-y-1">
+            <button
+              v-for="layer in overlappingLayers"
+              :key="layer.id"
+              type="button"
+              class="flex w-full items-center gap-2 border border-warm-300 bg-paper px-2 py-1.5 text-left text-[11px] hover:border-ink"
+              @click="selectLayer(layer.id)"
+            >
+              <span class="min-w-0 flex-1 truncate">{{ layerLabel(layer) }}</span>
+              <span class="font-mono text-[9px] text-ink-faint">z{{ layer.zIndex }}</span>
+            </button>
+          </div>
         </div>
         <label v-if="selected.type === 'text'" class="mb-3 block text-xs text-ink-soft">
           文字<input class="field-input mt-1" :value="selected.content" @change="editField('content', ($event.target as HTMLInputElement).value)" />
@@ -575,6 +866,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         </label>
         <label v-if="selected.type === 'text'" class="mb-3 block text-xs text-ink-soft">
           颜色<input class="mt-1 h-9 w-full" type="color" :value="selected.color?.slice(0, 7) || '#222222'" @change="editField('color', ($event.target as HTMLInputElement).value)" />
+        </label>
+        <label v-if="selected.type === 'text'" class="mb-3 block text-xs text-ink-soft">
+          文字方向
+          <select class="field-input mt-1" :value="selected.writingMode || 'horizontal'" @change="editField('writingMode', ($event.target as HTMLSelectElement).value)">
+            <option value="horizontal">横排</option>
+            <option value="vertical">中文竖排</option>
+          </select>
+        </label>
+        <div v-if="selected.type === 'image'" class="mb-3 flex gap-2">
+          <button class="btn-rect flex-1 justify-center px-3 py-1.5 text-xs" @click="cropOpen = true">
+            剪裁图片
+          </button>
+          <button
+            v-if="selected.crop"
+            class="px-2 py-1 text-xs text-ink-faint hover:text-ink"
+            @click="restoreFullImage"
+          >恢复完整图片</button>
+        </div>
+        <label class="mb-3 block text-xs text-ink-soft">
+          旋转角度
+          <input class="field-input mt-1" type="number" step="0.1" :value="selected.rotation || 0" @change="editField('rotation', ($event.target as HTMLInputElement).value)" />
         </label>
         <div class="grid grid-cols-2 gap-2">
           <label v-for="field in geometryFields" :key="field.key" class="text-xs text-ink-soft">
@@ -634,5 +946,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         </div>
       </div>
     </aside>
+
+    <ImageCropDialog
+      v-if="selected?.type === 'image'"
+      :open="cropOpen"
+      :src="assetUrl(selected.src)"
+      :crop="selected.crop"
+      @close="cropOpen = false"
+      @apply="applyImageCrop"
+    />
   </div>
 </template>

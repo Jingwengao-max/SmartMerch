@@ -16,6 +16,8 @@ const {
   consumePendingOpenWork,
   loadSavedWork,
   selectDynamicTemplate,
+  suspendForTemplateEdit,
+  consumeTemplateEditResume,
 } = useStudio()
 const works = useWorks()
 
@@ -26,11 +28,13 @@ function onPaste(e: ClipboardEvent) {
 }
 
 onMounted(async () => {
-  reset()
+  const resume = consumeTemplateEditResume()
   const pending = consumePendingOpenWork()
   if (pending) {
+    reset()
     await loadSavedWork(pending)
-  } else {
+  } else if (!resume) {
+    reset()
     const requestedTemplate = route.query.template
     if (typeof requestedTemplate === 'string' && requestedTemplate) {
       await selectDynamicTemplate(requestedTemplate)
@@ -40,11 +44,12 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => window.removeEventListener('paste', onPaste))
 
-// 有未保存修改时，离开工作室前确认。
-onBeforeRouteLeave(() => {
+// 有未保存修改时，离开工作室前确认。去模板编辑页属于临时离开，返回时恢复。
+onBeforeRouteLeave((to) => {
   if (state.generated && state.editorDocument && works.isDirty.value) {
-    return window.confirm('当前有未保存的修改，确定离开吗？')
+    if (!window.confirm('当前有未保存的修改，确定离开吗？')) return false
   }
+  if (to.name === 'template-editor') suspendForTemplateEdit()
   return true
 })
 </script>

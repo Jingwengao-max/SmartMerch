@@ -5,24 +5,32 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import numpy as np
 from PIL import Image
 
 from ai_copywriter import _data_url, _extract_json, configured as ai_configured
+from cutout_refinement import (
+    matting_mode,
+    needs_alpha_refinement,
+    soften_alpha_edges as _soften_alpha_edges,
+)
 
 
 DECORATION_PROMPT_GUARD = (
-    "素材应位于图片正中央，边界分明，用易于抠图的纯色背景。不允许有文字。"
+    "素材应位于图片正中央，边界分明，用易于抠图的纯色背景。"
+    "画面文字数量必须严格为 0，任何文字内容都不可接受。"
 )
-DECORATION_BACKGROUND_COLOR = (0, 255, 0)
-DECORATION_BACKGROUND_HEX = "#00FF00"
-_BACKGROUND_HARD_DISTANCE = 26.0
-_BACKGROUND_SOFT_DISTANCE = 62.0
+DECORATION_NO_TEXT_GUARD = (
+    "最高优先级硬性约束：只生成一个孤立的装饰主体，画面文字数量必须严格为 0。"
+    "禁止出现任何汉字、英文字母、数字、标点、标题、副标题、说明文字、注释、"
+    "标签、色卡、文字框、印章、签名、Logo、品牌名或水印。"
+    "严禁把素材画成海报、说明书、植物图鉴、商品详情页、信息图或带标注的展示板。"
+)
 _REMBG_SESSION = None
 _REMBG_MODEL = ""
 
@@ -123,131 +131,11 @@ def _visible_ratio(image: Image.Image) -> float:
     return visible / max(1, image.width * image.height)
 
 
-def _background_key_color(palette: list[str]) -> tuple[int, int, int]:
-    """Return the one chroma-key color used by every generated decoration."""
-    del palette
-    return DECORATION_BACKGROUND_COLOR
-
-
-def _rgb_distance(rgb: np.ndarray, color: tuple[int, int, int]) -> np.ndarray:
-    delta = rgb[..., :3].astype(np.int16) - np.asarray(color, dtype=np.int16)
-    return np.sqrt(np.sum(delta.astype(np.float32) ** 2, axis=-1))
-
-
-def _detect_flat_background_color(
-    image: Image.Image,
-    expected_color: tuple[int, int, int] | None = None,
-) -> tuple[int, int, int] | None:
-    """Detect a flat backdrop without confusing transparent margins for it."""
-    rgba = image.convert("RGBA")
-    pixels = np.asarray(rgba, dtype=np.uint8)
-    bounds = rgba.getchannel("A").getbbox()
-    if not bounds:
-        return None
-    left, top, right, bottom = bounds
-    width, height = right - left, bottom - top
-    band = max(3, round(min(width, height) * 0.04))
-    sides = (
-        pixels[top:min(bottom, top + band), left:right],
-        pixels[max(top, bottom - band):bottom, left:right],
-        pixels[top:bottom, left:min(right, left + band)],
-        pixels[top:bottom, max(left, right - band):right],
-    )
-    visible_sides = [side[side[..., 3] > 16] for side in sides]
-    visible = [side for side in visible_sides if side.size]
-    if not visible:
-        return None
-    samples = np.concatenate(visible, axis=0)
-    total_band_pixels = sum(side.shape[0] * side.shape[1] for side in sides)
-    visible_fraction = samples.shape[0] / max(1, total_band_pixels)
-
-    if expected_color is not None:
-        border_support = np.mean(
-            _rgb_distance(samples, expected_color) <= _BACKGROUND_SOFT_DISTANCE
-        )
-        all_visible = pixels[pixels[..., 3] > 16]
-        total_support = float(np.mean(
-            _rgb_distance(all_visible, expected_color) <= _BACKGROUND_SOFT_DISTANCE
-        )) if all_visible.size else 0.0
-        if total_support >= 0.08 and (
-            border_support >= 0.08 or total_support >= 0.3
-        ):
-            return expected_color
-
-    if visible_fraction < 0.42:
-        return None
-
-    quantized = samples[:, :3] // 8
-    colors, counts = np.unique(quantized, axis=0, return_counts=True)
-    dominant_index = int(np.argmax(counts))
-    dominant_bin = colors[dominant_index]
-    in_bin = np.all(quantized == dominant_bin, axis=1)
-    key_color = tuple(
-        int(round(value))
-        for value in np.median(samples[in_bin, :3], axis=0)
-    )
-    total_support = float(
-        np.mean(_rgb_distance(samples, key_color) <= _BACKGROUND_SOFT_DISTANCE)
-    )
-    if total_support < 0.55:
-        return None
-
-    side_supports = []
-    for side in visible_sides:
-        if not side.size:
-            side_supports.append(0.0)
-            continue
-        side_supports.append(float(np.mean(
-            _rgb_distance(side, key_color) <= _BACKGROUND_SOFT_DISTANCE
-        )))
-    if sum(value >= 0.55 for value in side_supports) < 3:
-        return None
-
-    subject = pixels[top:bottom, left:right]
-    subject_visible = subject[subject[..., 3] > 16]
-    if subject_visible.size:
-        visible_share = float(np.mean(
-            _rgb_distance(subject_visible, key_color) <= _BACKGROUND_SOFT_DISTANCE
-        ))
-        # A near-uniform object can look like a rectangular background after
-        # cropping. Only remove a flat backdrop when another visible subject
-        # occupies a meaningful part of its bounding box.
-        if visible_share > 0.97:
-            return None
-    return key_color
-
-
-def _remove_flat_background(
-    image: Image.Image,
-    expected_color: tuple[int, int, int] | None = None,
-) -> tuple[Image.Image, tuple[int, int, int] | None]:
-    """Remove a generated flat backdrop, including color enclosed by holes."""
-    rgba = image.convert("RGBA")
-    key_color = _detect_flat_background_color(rgba, expected_color)
-    if key_color is None and expected_color is not None:
-        key_color = _detect_flat_background_color(rgba)
-    if key_color is None:
-        return rgba, None
-
-    pixels = np.asarray(rgba, dtype=np.uint8).copy()
-    distance = _rgb_distance(pixels, key_color)
-    original_alpha = pixels[..., 3].astype(np.float32)
-    feather = np.clip(
-        (distance - _BACKGROUND_HARD_DISTANCE)
-        / (_BACKGROUND_SOFT_DISTANCE - _BACKGROUND_HARD_DISTANCE),
-        0.0,
-        1.0,
-    )
-    pixels[..., 3] = np.clip(
-        np.rint(original_alpha * feather),
-        0,
-        255,
-    ).astype(np.uint8)
-    remaining = int(np.count_nonzero(pixels[..., 3] > 16))
-    original = int(np.count_nonzero(original_alpha > 16))
-    if remaining < max(16, round(original * 0.002)):
-        return rgba, None
-    return Image.fromarray(pixels, "RGBA"), key_color
+def _env_flag(name: str, default: bool = False) -> bool:
+    value = os.getenv(name, "").strip().lower()
+    if not value:
+        return default
+    return value in {"1", "true", "yes", "on"}
 
 
 def _alpha_bbox_coverage(image: Image.Image) -> float:
@@ -303,47 +191,94 @@ def _remove_background_with_model(image: Image.Image) -> Image.Image:
     global _REMBG_MODEL, _REMBG_SESSION
     from rembg import new_session, remove
 
-    model = os.getenv(
+    requested = os.getenv(
         "DECORATION_REMBG_MODEL",
+        "birefnet-general-lite",
+    ).strip() or "birefnet-general-lite"
+    candidates = list(dict.fromkeys([
+        requested,
         "isnet-general-use",
-    ).strip() or "isnet-general-use"
-    if _REMBG_SESSION is None or _REMBG_MODEL != model:
-        try:
-            _REMBG_SESSION = new_session(model)
-        except Exception:
-            if model == "u2net":
-                raise
-            _REMBG_SESSION = new_session("u2net")
-            model = "u2net"
-        _REMBG_MODEL = model
-    return remove(image.convert("RGB"), session=_REMBG_SESSION).convert("RGBA")
+        "u2net",
+    ]))
+    if _REMBG_SESSION is None or _REMBG_MODEL != requested:
+        _REMBG_SESSION = None
+        last_error: Exception | None = None
+        for model in candidates:
+            try:
+                _REMBG_SESSION = new_session(model)
+                _REMBG_MODEL = model
+                break
+            except Exception as error:
+                last_error = error
+        if _REMBG_SESSION is None:
+            raise RuntimeError("无法加载装饰抠图模型。") from last_error
+    def remove_once(*, alpha_matting: bool, post_process_mask: bool,
+                    vitmatte: bool = False) -> Image.Image:
+        return remove(
+            image.convert("RGB"),
+            session=_REMBG_SESSION,
+            alpha_matting=alpha_matting,
+            alpha_matting_foreground_threshold=240,
+            alpha_matting_background_threshold=10,
+            alpha_matting_erode_size=8,
+            post_process_mask=post_process_mask,
+            vitmatte=vitmatte,
+            decontaminate=True,
+        ).convert("RGBA")
+
+    if _env_flag("DECORATION_VITMATTE", False):
+        return remove_once(
+            alpha_matting=False,
+            post_process_mask=False,
+            vitmatte=True,
+        )
+    mode = matting_mode("DECORATION_ALPHA_MATTING")
+    if mode == "always":
+        return remove_once(alpha_matting=True, post_process_mask=False)
+    fast = remove_once(
+        alpha_matting=False,
+        post_process_mask=mode == "off",
+    )
+    if mode == "off":
+        return fast
+    needs_refinement, _ = needs_alpha_refinement(fast)
+    if not needs_refinement:
+        return fast
+    return remove_once(alpha_matting=True, post_process_mask=False)
 
 
 def _transparent_cutout(
     image: Image.Image,
-    expected_background: tuple[int, int, int] | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> Image.Image:
     rgba = image.convert("RGBA")
-    cleaned, key_color = _remove_flat_background(rgba, expected_background)
-    if key_color is not None:
-        return cleaned
-
     alpha = rgba.getchannel("A")
-    if alpha.getextrema()[0] < 250 and _alpha_bbox_coverage(rgba) <= 0.94:
+    if alpha.getextrema()[0] < 250 and _visible_ratio(rgba) < 0.9:
+        if diagnostics is not None:
+            diagnostics["cutoutStrategy"] = "existing-alpha"
         return rgba
+    if diagnostics is not None:
+        diagnostics["cutoutStrategy"] = "rembg"
     return _remove_background_with_model(rgba)
 
 
 def _prepare_image(
     payload: Image.Image,
     slot: dict[str, Any],
-    expected_background: tuple[int, int, int] | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> Image.Image | None:
-    cutout = _transparent_cutout(payload, expected_background)
+    cutout = _transparent_cutout(payload, diagnostics)
     bbox = cutout.getchannel("A").getbbox()
     if not bbox:
+        if diagnostics is not None:
+            diagnostics["reason"] = "透明图层没有任何可见主体"
         return None
-    if _visible_ratio(cutout) > 0.9:
+    original_ratio = _visible_ratio(cutout)
+    if diagnostics is not None:
+        diagnostics["visibleRatioBeforeCrop"] = round(original_ratio, 6)
+    if original_ratio > 0.9:
+        if diagnostics is not None:
+            diagnostics["reason"] = "背景移除后仍有超过 90% 画布不透明"
         return None
     pad = max(6, round(min(cutout.size) * 0.015))
     cutout = cutout.crop((
@@ -352,61 +287,147 @@ def _prepare_image(
         min(cutout.width, bbox[2] + pad),
         min(cutout.height, bbox[3] + pad),
     ))
+    cutout = _soften_alpha_edges(cutout)
     request_width, request_height = _request_size(slot)
     target_edge = max(request_width, request_height)
     cutout.thumbnail((target_edge, target_edge), Image.Resampling.LANCZOS)
     if max(cutout.width, cutout.height) < 96:
+        if diagnostics is not None:
+            diagnostics["reason"] = "主体裁剪后长边不足 96 像素"
         return None
     ratio = _visible_ratio(cutout)
+    border_fraction = _transparent_border_fraction(cutout)
+    if diagnostics is not None:
+        diagnostics["visibleRatioAfterCrop"] = round(ratio, 6)
+        diagnostics["transparentBorderFraction"] = round(border_fraction, 6)
     if (
         ratio < 0.02
         or (
             not _has_transparent_corners(cutout)
-            and _transparent_border_fraction(cutout) > 0.35
+            and border_fraction > 0.35
         )
     ):
+        if diagnostics is not None:
+            diagnostics["reason"] = (
+                "主体占比过低" if ratio < 0.02 else "素材边缘仍残留大块不透明背景"
+            )
         return None
     return cutout
+
+
+def _remove_detached_alpha_artifacts(image: Image.Image) -> tuple[Image.Image, int]:
+    """Keep the main subject and remove detached text/residue around it."""
+    import numpy as np
+    from scipy import ndimage
+
+    rgba = image.convert("RGBA")
+    pixels = np.asarray(rgba, dtype=np.uint8).copy()
+    visible = pixels[..., 3] > 16
+    labels, count = ndimage.label(visible, structure=np.ones((3, 3), dtype=np.uint8))
+    if count <= 1:
+        return rgba, 0
+    areas = np.bincount(labels.ravel())
+    areas[0] = 0
+    main_label = int(np.argmax(areas))
+    main_mask = labels == main_label
+    radius = max(1, round(min(rgba.size) * 0.012))
+    nearby = ndimage.binary_dilation(main_mask, iterations=radius)
+    keep_labels = set(int(value) for value in np.unique(labels[nearby & visible]))
+    keep_labels.discard(0)
+
+    # Preserve substantial detached details only when they are very close to
+    # the main silhouette. Ordinary captions, color chips and watermarks are
+    # farther away and get removed.
+    main_area = max(1, int(areas[main_label]))
+    distance = ndimage.distance_transform_edt(~main_mask)
+    for label_id in range(1, count + 1):
+        if label_id in keep_labels:
+            continue
+        component = labels == label_id
+        minimum_distance = float(distance[component].min()) if component.any() else float("inf")
+        if areas[label_id] >= main_area * 0.15 and minimum_distance <= radius * 2:
+            keep_labels.add(label_id)
+
+    keep = np.isin(labels, list(keep_labels))
+    removed_pixels = int(np.count_nonzero(visible & ~keep))
+    if not keep_labels or removed_pixels == 0:
+        return rgba, 0
+    pixels[~keep, 3] = 0
+    cleaned = Image.fromarray(pixels, mode="RGBA")
+    bounds = cleaned.getchannel("A").getbbox()
+    if bounds:
+        cleaned = cleaned.crop(bounds)
+    return cleaned, removed_pixels
 
 
 def _generation_prompt(
     prompt: str,
     palette: list[str],
     aspect: float,
-    background_color: tuple[int, int, int],
     kind: str = "",
+    slot: dict[str, Any] | None = None,
 ) -> str:
-    colors = "、".join(palette[:4]) or "与海报主体协调的配色"
-    background_hex = "#" + "".join(f"{value:02X}" for value in background_color)
+    slot = slot or {}
     kind = str(kind or "").strip()
     if kind == "真实物品":
-        subject_rule = (
-            "这是硬性要求：主体必须是单个、完整、可辨识的真实实体物品，"
-            "采用实物摄影或产品静物摄影质感，准确画出下面指定的物体本身。"
-            "禁止铁艺框架、金属镂空框、装饰边框、抽象线条、线稿、图标、"
-            "吊坠造型或其他替代物。"
-        )
+        requirements = [
+            "主体必须是单个、完整、可辨识的真实实体物品。",
+            "采用实物摄影或产品静物摄影质感。",
+            "禁止铁艺框架、金属镂空框、装饰边框、抽象线条、线稿、图标、吊坠造型或其他替代物。",
+            "主体必须是静态物体，不要悬浮、无接触支撑、动态平衡或复杂机械结构。",
+        ]
     elif kind == "几何图形":
-        subject_rule = (
-            "主体必须是下面指定的单个简洁几何图形本身，"
-            "不要扩写成复杂的铁艺雕花、外框或无关装饰。"
-        )
+        requirements = [
+            "主体必须是单个简洁几何图形。",
+            "不要扩写成复杂的铁艺雕花、外框或无关装饰。",
+        ]
     else:
-        subject_rule = "主体必须准确对应下面的唯一指定对象。"
+        requirements = ["主体必须准确对应指定的唯一对象。"]
+    requirements.extend([
+        "主体完整，背景必须是单一纯色。",
+        DECORATION_NO_TEXT_GUARD,
+        "不要 Logo、水印、拼图或人物，不要多个主体。",
+        DECORATION_PROMPT_GUARD,
+        "背景只能是一个与主体明显区分的均匀纯色。",
+        "不得出现透明底、渐变、纹理、地面、投影、倒影或额外物体。",
+        "细线必须连续，镂空和网眼内部保持为同一背景色。",
+        "主体居中，占画面面积约 30% 到 70%，保留少量安全边距。",
+    ])
+    product = slot.get("product") if isinstance(slot.get("product"), dict) else {}
+    spec = {
+        "最高优先级约束": [
+            DECORATION_NO_TEXT_GUARD,
+            "背景必须完全空白且均匀，主体周围不能有任何图形、字符、标注或排版元素。",
+        ],
+        "主体": {
+            "内容": str(slot.get("subjectPrompt") or prompt)[:360],
+            "类型": kind or "未指定",
+        },
+        "风格": str(slot.get("visualStyle", "")).strip() or "未指定",
+        "商品": {
+            "名称": str(product.get("name", "未提供")),
+            "轮廓": str(product.get("shape", "未知")),
+            "主色RGB": product.get("mainColorRgb", []),
+        },
+        "装饰位置": {
+            "区域": str(slot.get("position", "")),
+            "主次": str(slot.get("importance", "secondary")),
+        },
+        "槽位尺寸": {
+            "宽": int(round(float(slot.get("width", 1)))),
+            "高": int(round(float(slot.get("height", 1)))),
+            "宽高比": round(float(aspect), 4),
+        },
+        "硬性要求": requirements,
+        "参考配色": {
+            "颜色": palette[:5],
+            "来源": "模板解析得到的配色",
+        },
+    }
     return (
-        f"画面唯一主体：{prompt[:360]}。"
-        + subject_rule
-        + "主体完整，背景必须是单一纯色。"
-        "不要文字、Logo、水印、拼图或人物，不要多个主体。"
-        + DECORATION_PROMPT_GUARD
-        + f"这是硬性要求：背景只能是统一的亮绿色 {background_hex}，"
-        "整张画布除主体以外的每个像素都必须接近该色号。"
-        "不得改成白色、灰色、浅绿色或其他绿色，不得出现透明底、渐变、纹理、"
-        "地面、投影或倒影。"
-        "细线必须连续，镂空和网眼内部必须露出同一背景色。"
-        + f"画面主题：{prompt[:600]}。"
-        + f"参考配色：{colors}。目标宽高比约 {aspect:.2f}，主体居中，"
-        "占画面面积约 30% 到 70%，并保留少量安全边距。"
+        DECORATION_NO_TEXT_GUARD
+        + " 严格按以下 JSON 规格生成一张独立装饰素材：\n"
+        + json.dumps(spec, ensure_ascii=False, indent=2)
     )
 
 
@@ -502,8 +523,11 @@ def _validate_decoration_asset(
             result.get("is_decorative_frame"),
             False,
         )
-        hard_failure = has_text or full_poster
-        semantic_match = matches_request and single_subject
+        # Multi-part and full-poster classifications are often false positives
+        # for line art and natural objects. Only explicit text blocks delivery;
+        # the remaining flags are logged and drive a softer semantic retry.
+        hard_failure = has_text
+        semantic_match = matches_request
         if kind == "真实物品":
             semantic_match = (
                 semantic_match
@@ -567,13 +591,12 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
         1.0, float(slot.get("height", 1))
     )))
     request_width, request_height = _request_size(slot)
-    background_color = _background_key_color(palette)
     full_prompt = _generation_prompt(
-        prompt,
+        expected_subject,
         palette,
         aspect,
-        background_color,
         kind,
+        slot,
     )
     provider = _provider()
     endpoint = (
@@ -607,7 +630,7 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
                     slot["_lastValidation"] = validation
                     target.unlink(missing_ok=True)
                     return fail(
-                        "生成素材包含文字、多个主体或完整海报："
+                        "生成素材包含文字："
                         + str(validation.get("reason", ""))
                     )
                 return {
@@ -643,8 +666,11 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
                     "prompt_extend": False,
                     "watermark": False,
                     "negative_prompt": (
-                        "文字,字母,数字,汉字,Logo,水印,边框,拼图,人物,"
-                        "多个主体,复杂背景,海报版式,白色背景,灰色背景,"
+                        "任何文字,文字字符,汉字,英文字母,阿拉伯数字,标点,"
+                        "标题,副标题,说明文字,注释,标签,色卡,文字框,"
+                        "印章,签名,Logo,品牌名,水印,海报排版,说明书排版,"
+                        "植物图鉴,商品详情页,信息图,带标注的展示板,"
+                        "边框,拼图,人物,多个主体,复杂背景,海报版式,白色背景,灰色背景,"
                         "浅绿色背景,渐变背景,地面,投影,倒影"
                         + (
                             ",铁艺框架,金属镂空框,铁丝网,抽象线条,线稿,"
@@ -708,16 +734,21 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
                 raw = downloaded.content
             else:
                 return fail("图片生成接口返回格式不受支持")
+        diagnostics: dict[str, Any] = {}
         with Image.open(io.BytesIO(raw)) as opened:
             raw_image = opened.copy()
             prepared = _prepare_image(
                 raw_image,
                 slot,
-                expected_background=background_color,
+                diagnostics=diagnostics,
             )
         if prepared is None:
+            slot["_lastTransparency"] = diagnostics
             preserve_raw(digest)
-            return fail("图片背景或主体透明度处理失败")
+            return fail(
+                "图片背景或主体透明度处理失败："
+                + str(diagnostics.get("reason", "未记录具体原因"))
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
         prepared.save(target, optimize=True)
         validation = _validate_decoration_asset(
@@ -725,13 +756,28 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
             expected_subject,
             kind,
         )
+        if validation.get("hardFailure") and validation.get("hasText"):
+            salvaged, removed_pixels = _remove_detached_alpha_artifacts(prepared)
+            if removed_pixels:
+                slot["_lastSalvage"] = {
+                    "strategy": "remove-detached-text-components",
+                    "removedPixels": removed_pixels,
+                    "before": validation,
+                }
+                prepared = salvaged
+                prepared.save(target, optimize=True)
+                validation = _validate_decoration_asset(
+                    target,
+                    expected_subject,
+                    kind,
+                )
         if not validation.get("allowed", True):
             preserve_raw(digest)
         if validation.get("hardFailure"):
             slot["_lastValidation"] = validation
             target.unlink(missing_ok=True)
             return fail(
-                "生成素材包含文字、多个主体或完整海报："
+                "生成素材包含文字："
                 + str(validation.get("reason", ""))
             )
         return {

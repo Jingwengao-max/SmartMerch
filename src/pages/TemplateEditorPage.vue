@@ -7,6 +7,10 @@ import {
   type PosterTemplate,
 } from '@/services/posterApi'
 import { FONT_GROUPS, fontStack } from '@/data/fonts'
+import {
+  BACKGROUND_TEXTURES,
+  backgroundTextureStyle,
+} from '@/utils/backgroundTexture'
 
 const route = useRoute()
 const router = useRouter()
@@ -43,6 +47,39 @@ const backgroundColor = computed({
     template.value.background = { ...(template.value.background as any), color: value }
   },
 })
+const backgroundTexture = computed({
+  get: () => String((template.value?.background as any)?.texture || 'none'),
+  set: (value: string) => {
+    if (!template.value) return
+    template.value.background = { ...(template.value.background as any), texture: value }
+  },
+})
+const textureIntensity = computed({
+  get: () => Number((template.value?.background as any)?.textureIntensity ?? 0.12),
+  set: (value: number) => {
+    if (!template.value) return
+    template.value.background = {
+      ...(template.value.background as any),
+      textureIntensity: Math.max(0, Math.min(0.45, Number(value) || 0)),
+    }
+  },
+})
+const textureScale = computed({
+  get: () => Number((template.value?.background as any)?.textureScale ?? 1),
+  set: (value: number) => {
+    if (!template.value) return
+    template.value.background = {
+      ...(template.value.background as any),
+      textureScale: Math.max(0.5, Math.min(4, Number(value) || 1)),
+    }
+  },
+})
+const previewBackgroundStyle = computed(() => backgroundTextureStyle(
+  backgroundColor.value,
+  backgroundTexture.value,
+  textureIntensity.value,
+  textureScale.value,
+))
 const adjectives = computed({
   get: () => ((template.value?.style as any)?.adjectives ?? []).join('、'),
   set: (value: string) => {
@@ -173,7 +210,7 @@ onMounted(load)
           :style="{
             width: `${previewWidth}px`,
             height: `${previewHeight}px`,
-            backgroundColor,
+            ...previewBackgroundStyle,
           }"
         >
           <div
@@ -193,6 +230,8 @@ onMounted(load)
                 fontFamily: fontStack(String(layerStyle(layer).fontId || 'sans')),
                 color: String(layerStyle(layer).color || '#222222'),
                 textAlign: String(layerStyle(layer).textAlign || 'left') as 'left' | 'center' | 'right',
+                writingMode: (layerStyle(layer).writingMode === 'vertical' ? 'vertical-rl' : 'horizontal-tb') as 'vertical-rl' | 'horizontal-tb',
+                textOrientation: 'upright',
                 lineHeight: 1.12,
               }"
             >
@@ -204,7 +243,14 @@ onMounted(load)
             >
               {{ layer.role || '图片' }}
             </div>
-            <div v-else class="h-full w-full border border-dashed border-sage/50"></div>
+            <div
+              v-else
+              class="h-full w-full border border-dashed border-sage/50"
+              :style="{
+                background: String(layerStyle(layer).fill || layer.fill || '#ffffff'),
+                borderRadius: `${Number(layerStyle(layer).radius || layer.radius || 0) * scale}px`,
+              }"
+            ></div>
           </div>
         </div>
         <p class="text-xs text-ink-faint">点击图层选中；坐标、尺寸、层级在右侧修改</p>
@@ -241,6 +287,46 @@ onMounted(load)
             背景色
             <input type="color" :value="backgroundColor" @input="backgroundColor = ($event.target as HTMLInputElement).value" />
             <input class="field-input flex-1" :value="backgroundColor" @input="backgroundColor = ($event.target as HTMLInputElement).value" />
+          </label>
+          <div class="mt-4 grid grid-cols-3 gap-2">
+            <button
+              v-for="texture in BACKGROUND_TEXTURES"
+              :key="texture.id"
+              type="button"
+              class="border p-2 text-left text-[10px]"
+              :class="backgroundTexture === texture.id ? 'border-ink bg-ink/5' : 'border-warm-300'"
+              @click="backgroundTexture = texture.id"
+            >
+              <span
+                class="mb-1 block h-8 border border-black/5"
+                :style="backgroundTextureStyle(backgroundColor, texture.id, textureIntensity, textureScale)"
+              ></span>
+              {{ texture.label }}
+            </button>
+          </div>
+          <label class="mt-3 block text-xs text-ink-soft">
+            纹理强度 {{ Math.round(textureIntensity * 100) }}%
+            <input
+              class="mt-2 w-full"
+              type="range"
+              min="0"
+              max="0.45"
+              step="0.01"
+              :value="textureIntensity"
+              @input="textureIntensity = Number(($event.target as HTMLInputElement).value)"
+            />
+          </label>
+          <label class="mt-2 block text-xs text-ink-soft">
+            纹理尺度 {{ textureScale.toFixed(1) }}×
+            <input
+              class="mt-2 w-full"
+              type="range"
+              min="0.5"
+              max="4"
+              step="0.1"
+              :value="textureScale"
+              @input="textureScale = Number(($event.target as HTMLInputElement).value)"
+            />
           </label>
         </section>
 
@@ -332,6 +418,14 @@ onMounted(load)
                 />
               </label>
             </div>
+            <label v-if="selectedLayer.type === 'shape'" class="block text-xs text-ink-soft">
+              填充颜色
+              <input
+                class="field-input mt-1"
+                :value="String(layerStyle(selectedLayer).fill || selectedLayer.fill || '#ffffff')"
+                @input="setLayerStyle(selectedLayer, 'fill', ($event.target as HTMLInputElement).value)"
+              />
+            </label>
             <template v-if="selectedLayer.type === 'text'">
               <label class="block text-xs text-ink-soft">
                 默认文字
@@ -373,6 +467,17 @@ onMounted(load)
                   </select>
                 </label>
               </div>
+              <label class="block text-xs text-ink-soft">
+                文字方向
+                <select
+                  class="field-input mt-1"
+                  :value="String(layerStyle(selectedLayer).writingMode || 'horizontal')"
+                  @change="setLayerStyle(selectedLayer, 'writingMode', ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="horizontal">横排</option>
+                  <option value="vertical">中文竖排</option>
+                </select>
+              </label>
             </template>
           </div>
         </section>

@@ -17,6 +17,8 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from layout_engine import CANVAS, load_font
 from style_specs import get_style_spec
+from text_box import fit_text_to_box
+from title_font_selector import TITLE_ROLES, choose_body_font
 
 
 ROOT = Path(__file__).resolve().parent
@@ -694,6 +696,21 @@ def create_document(job_id: str, product_url: str, background_url: str,
     spec = get_style_spec(style, variant_index)
     layout = spec.get("layout") or {}
     style_flags = model.get("style", {})
+    product_name = ""
+    name_field = spec.get("productNameField")
+    if name_field:
+        product_name = str(copy.get(name_field) or "").strip()
+    if not product_name:
+        product_name = next(
+            (str(value).strip() for value in copy.values()
+             if isinstance(value, str) and str(value).strip()),
+            "",
+        )
+    body_font_decision = choose_body_font(
+        {"category": spec.get("label", ""), **style_flags},
+        product_name,
+    )
+    body_font = str(body_font_decision["fontId"])
     palette = adaptive_palette(mean_rgb)
     if style == "retro":
         palette = retro_palette(mean_rgb)
@@ -1032,16 +1049,14 @@ def create_document(job_id: str, product_url: str, background_url: str,
                 elements.append(tinted)
             elements.append(point_element)
 
-    product_name = ""
-    name_field = spec.get("productNameField")
-    if name_field:
-        product_name = str(copy.get(name_field) or "").strip()
-    if not product_name:
-        product_name = next(
-            (str(value).strip() for value in copy.values()
-             if isinstance(value, str) and str(value).strip()),
-            "",
-        )
+    for element in elements:
+        role = str(element.get("role", ""))
+        base_role = re.sub(r"-(?:shadow|emboss)$", "", role)
+        if element.get("type") == "text" and base_role not in TITLE_ROLES:
+            element["fontFamily"] = body_font
+            element["fontScope"] = "body"
+        if element.get("type") == "text":
+            fit_text_to_box(element)
 
     return {
         "id": f"{job_id}_learned_{variant_index}",
@@ -1054,6 +1069,10 @@ def create_document(job_id: str, product_url: str, background_url: str,
         "backgroundProvider": "learned-style-renderer",
         "layoutModel": {"type": model["modelType"], "version": model["modelVersion"], "trainedSamples": model["trainedSamples"]},
         "palette": palette,
+        "typography": {
+            "bodyFont": body_font_decision,
+            "rule": "除标题外所有文字使用同一正文字体",
+        },
         "canvas": {"width": CANVAS[0], "height": CANVAS[1], "backgroundImage": background_url},
         "elements": elements,
     }

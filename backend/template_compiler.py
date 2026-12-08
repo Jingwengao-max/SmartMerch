@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
 
@@ -16,6 +17,10 @@ FIELD_LABELS = {
     "price": "价格",
     "badge": "徽章",
     "footer": "底部说明",
+    "colorBlock": "色块",
+    "environmentBackground": "环境背景",
+    "geometricPattern": "几何图案",
+    "productSupport": "商品支撑物",
 }
 
 
@@ -49,22 +54,14 @@ def _default_style(observation: dict[str, Any], bbox: list[float],
     style.setdefault("fontId", "sans")
     style.setdefault("fontSize", max(18, round(estimated_height * 0.58)))
     style.setdefault("referenceFontSize", style["fontSize"])
-    if style.get("fontSizeSource") in {"vision", "estimated-from-bbox"}:
-        constraints = observation.get("constraints") or {}
-        size_cap = max(8, round(estimated_height * 0.95))
-        try:
-            size_cap = min(size_cap, int(constraints.get("maxFontSize", size_cap)))
-        except (TypeError, ValueError):
-            pass
-        reference_size = min(
-            int(style["referenceFontSize"]),
-            size_cap,
-        )
-        style["referenceFontSize"] = reference_size
-        style["fontSize"] = reference_size
+    style.setdefault("preserveReferenceFontSize", True)
     style.setdefault("fontWeight", 700)
     style.setdefault("color", "#222222")
     style.setdefault("textAlign", "left")
+    style.setdefault(
+        "writingMode",
+        "vertical" if float(bbox[3]) > float(bbox[2]) * 1.6 else "horizontal",
+    )
     return style
 
 
@@ -160,45 +157,56 @@ def _decoration_description(layer: dict[str, Any],
 
 def normalize_template(template: dict[str, Any]) -> dict[str, Any]:
     """Repair legacy slots, source asset references, and implausible font sizes."""
+    background = template.get("background")
+    if isinstance(background, dict):
+        background.setdefault("texture", "none")
+        background.setdefault("textureIntensity", 0.12)
+        background.setdefault("textureScale", 1.0)
     layers = template.get("layers") or []
-    canvas_height = float((template.get("canvas") or {}).get("height", 0) or 0)
-    max_font_by_target = {
-        str(item.get("target")): item.get("maxFontSize")
-        for item in (template.get("constraints") or [])
-        if isinstance(item, dict) and item.get("target")
-    }
     for layer in layers:
-        if not isinstance(layer, dict) or layer.get("type") != "text":
+        if not isinstance(layer, dict):
             continue
+        if layer.get("role") == "colorBlock":
+            style = layer.get("style") if isinstance(layer.get("style"), dict) else {}
+            fill = str(
+                layer.get("fill")
+                or style.get("fill")
+                or "#ffffff"
+            )
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", fill):
+                fill = "#ffffff"
+            layer.update({
+                "type": "shape",
+                "shape": "rect",
+                "fill": fill,
+                "style": {**style, "shape": "rect", "fill": fill},
+            })
+            continue
+        if layer.get("type") != "text":
+            continue
+        # Legacy templates may still contain the reference poster's copy.
+        # Strip it on every load so it can never become generation content.
+        layer["defaultText"] = ""
         style = layer.get("style")
-        if not isinstance(style, dict) or style.get("fontSizeSource") == "template":
+        if not isinstance(style, dict):
             continue
-        bbox = layer.get("bbox") or []
-        if not isinstance(bbox, list) or len(bbox) != 4 or canvas_height <= 0:
-            continue
-        reference_size = int(
-            style.get("referenceFontSize", style.get("fontSize", 40))
+        if style.get("reportedFontSize"):
+            reference_size = int(style["reportedFontSize"])
+            style["referenceFontSize"] = reference_size
+            style["fontSize"] = reference_size
+            style["fontSizeSource"] = "vision"
+        style.setdefault(
+            "referenceFontSize",
+            style.get("fontSize", 40),
         )
-        box_cap = max(8, round(float(bbox[3]) * canvas_height * 0.95))
-        try:
-            constraint_cap = int(
-                max_font_by_target.get(str(layer.get("id")), box_cap)
-            )
-        except (TypeError, ValueError):
-            constraint_cap = box_cap
-        normalized_size = min(reference_size, box_cap, constraint_cap)
-        if normalized_size < reference_size:
-            style["reportedFontSize"] = reference_size
-            style["referenceFontSize"] = normalized_size
-            style["fontSize"] = normalized_size
-            style["fontSizeSource"] = "vision-clamped-to-bbox"
-            original_line_height = int(
-                style.get("lineHeight", round(reference_size * 1.18))
-            )
-            style["lineHeight"] = max(
-                normalized_size,
-                round(original_line_height * normalized_size / max(1, reference_size)),
-            )
+        style.setdefault("preserveReferenceFontSize", True)
+        bbox = layer.get("bbox") or [0, 0, 1, 1]
+        style.setdefault(
+            "writingMode",
+            "vertical"
+            if float(bbox[3]) > float(bbox[2]) * 1.6
+            else "horizontal",
+        )
     decoration_layers = [
         layer for layer in layers
         if isinstance(layer, dict) and layer.get("role") == "decoration"
@@ -277,6 +285,7 @@ def compile_analysis(analysis: dict[str, Any],
     layers: list[dict[str, Any]] = []
     constraints: list[dict[str, Any]] = []
     used_keys: set[str] = set()
+    analysis_palette = (analysis.get("style") or {}).get("palette") or []
 
     for index, observation in enumerate(observations):
         if not isinstance(observation, dict):
@@ -298,7 +307,22 @@ def compile_analysis(analysis: dict[str, Any],
             "reviewRequired": bool(observation.get("reviewRequired", False)),
         }
 
-        if element_type == "text":
+        if role == "colorBlock":
+            fill = str(
+                observation.get("fill")
+                or (observation.get("style") or {}).get("fill")
+                or (analysis_palette[0] if analysis_palette else "#ffffff")
+            )
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", fill):
+                fill = "#ffffff"
+            layer.update({
+                "type": "shape",
+                "shape": "rect",
+                "fill": fill,
+                "bindTo": None,
+                "style": {"shape": "rect", "fill": fill},
+            })
+        elif element_type == "text":
             key = _field_key(observation, index)
             while key in used_keys:
                 key = f"{key}_{index + 1}"
@@ -306,7 +330,9 @@ def compile_analysis(analysis: dict[str, Any],
             replaceable = observation.get("replaceable", True)
             layer["bindTo"] = key if replaceable else None
             layer["style"] = _default_style(observation, bbox, canvas)
-            layer["defaultText"] = str(observation.get("text", ""))
+            # A reference poster contributes layout and typography only. Its
+            # original copy must never become a value for a later product.
+            layer["defaultText"] = ""
             max_chars = int(observation.get("field", {}).get("maxChars", 60))
             if role == "title":
                 max_chars = min(max_chars, 9)
@@ -391,13 +417,19 @@ def compile_analysis(analysis: dict[str, Any],
             "replaceable": True,
         })
 
-    palette = (analysis.get("style") or {}).get("palette") or []
+    palette = analysis_palette
+    source_background = analysis.get("background") or {}
     background = {
         "mode": "solid",
         "color": str(
-            (analysis.get("background") or {}).get("color")
+            source_background.get("color")
             or (palette[0] if palette else "#f5f5f5")
         ),
+        "texture": str(source_background.get("texture", "none")),
+        "textureIntensity": float(
+            source_background.get("textureIntensity", 0.12)
+        ),
+        "textureScale": float(source_background.get("textureScale", 1.0)),
     }
     result = {
         "schemaVersion": 1,

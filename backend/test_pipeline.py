@@ -8,10 +8,18 @@ from PIL import Image, ImageDraw
 
 from font_catalog import FONT_CATALOG, public_font_catalog, resolve_font_path
 from layout_engine import extract_product_features, load_templates, make_candidate
-from main import _needs_background_removal, cutout, render
+from main import (
+    _detect_border_background,
+    _needs_background_removal,
+    _run_rembg,
+    _soften_alpha_edges,
+    cutout,
+    render,
+)
 from poster_design_adapter import normalize_template
 from poster_design_source import available, list_templates, load_template
 from quality_evaluator import evaluate_document
+from text_box import text_box_report
 
 
 class PosterPipelineTests(unittest.TestCase):
@@ -142,6 +150,32 @@ class PosterPipelineTests(unittest.TestCase):
         magazine_point = next(item for item in magazine["elements"] if item.get("role") == "sellingPoint")
         self.assertLessEqual(len(magazine_point["content"]), 10)
         self.assertNotIn("\n", magazine_point["content"])
+
+    def test_learned_layout_uses_one_body_font(self):
+        from learned_layout import create_document
+
+        document = create_document(
+            "body-font",
+            "/product.png",
+            "/background.jpg",
+            product_size=(500, 700),
+            mean_rgb=(200, 120, 140),
+            copy={
+                "name": "桌面式智能摄像设备",
+                "slogan": "清晰稳定 广角追踪",
+                "intro": "产品介绍",
+                "sellingPoints": ["广角镜头", "智能追踪", "稳定画面"],
+            },
+            style="style2",
+        )
+        body_texts = [
+            item for item in document["elements"]
+            if item.get("type") == "text" and item.get("fontScope") == "body"
+        ]
+        self.assertTrue(body_texts)
+        self.assertEqual(len({item["fontFamily"] for item in body_texts}), 1)
+        for item in body_texts:
+            self.assertTrue(text_box_report(item)["fits"])
     @unittest.skip("Title tests live in test_title_layout.py")
     def test_style2_first_title_keeps_strict_row_major_flow(self):
         from learned_layout import create_document, load_models_for
@@ -317,6 +351,144 @@ class PosterPipelineTests(unittest.TestCase):
             self.assertEqual(product.size, (221, 321))
             self.assertTrue(output.is_file())
 
+    def test_uniform_product_background_is_keyed_without_segmentation_model(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "product.png"
+            output = Path(temporary) / "cutout.png"
+            image = Image.new("RGBA", (300, 300), (245, 245, 245, 255))
+            ImageDraw.Draw(image).ellipse(
+                (50, 60, 249, 239),
+                fill=(210, 90, 120, 255),
+            )
+            image.save(source)
+            self.assertEqual(
+                _detect_border_background(image),
+                (245, 245, 245),
+            )
+            with patch(
+                "main._run_rembg",
+                side_effect=AssertionError("flat background should not use rembg"),
+            ):
+                product = cutout(source, output)
+            self.assertEqual(product.size, (200, 180))
+            self.assertEqual(product.getpixel((1, 1))[3], 0)
+            self.assertEqual(product.getpixel((100, 90))[3], 255)
+
+    def test_cutout_can_preserve_full_size_alpha_for_manual_editing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "product.png"
+            output = Path(temporary) / "cutout.png"
+            alpha = Path(temporary) / "product-alpha.png"
+            image = Image.new("RGBA", (300, 300), (245, 245, 245, 255))
+            ImageDraw.Draw(image).ellipse(
+                (50, 60, 249, 239),
+                fill=(210, 90, 120, 255),
+            )
+            image.save(source)
+            with patch(
+                "main._run_rembg",
+                side_effect=AssertionError("flat background should not use rembg"),
+            ):
+                cutout(source, output, alpha_target=alpha)
+            self.assertTrue(output.is_file())
+            self.assertTrue(alpha.is_file())
+            with Image.open(alpha) as full_alpha:
+                self.assertEqual(full_alpha.size, image.size)
+                self.assertEqual(full_alpha.getpixel((1, 1))[3], 0)
+
+    def test_product_rembg_uses_high_quality_postprocessing(self):
+        source = Image.new("RGBA", (32, 32), (120, 80, 60, 255))
+        result = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+        with patch.dict(os.environ, {
+            "PRODUCT_CUTOUT_MODEL": "birefnet-general-lite",
+            "PRODUCT_ALPHA_MATTING": "false",
+        }, clear=False), patch("main._REMBG_SESSION", None), patch(
+            "main._REMBG_MODEL",
+            "",
+        ), patch("rembg.new_session", return_value=object()) as new_session, patch(
+            "rembg.remove",
+            return_value=result,
+        ) as remove:
+            output = _run_rembg(source)
+        new_session.assert_called_once_with("birefnet-general-lite")
+        self.assertEqual(output.mode, "RGBA")
+        self.assertTrue(remove.call_args.kwargs["post_process_mask"])
+        self.assertTrue(remove.call_args.kwargs["decontaminate"])
+
+    def test_product_cutout_defaults_to_fast_balanced_model(self):
+        source = Image.new("RGBA", (32, 32), (120, 80, 60, 255))
+        result = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+        with patch.dict(os.environ, {}, clear=True), patch(
+            "main._REMBG_SESSION",
+            None,
+        ), patch("main._REMBG_MODEL", ""), patch(
+            "rembg.new_session",
+            return_value=object(),
+        ) as new_session, patch("rembg.remove", return_value=result):
+            _run_rembg(source)
+        new_session.assert_called_once_with("isnet-general-use")
+
+    def test_product_alpha_matting_runs_adaptively_for_hard_masks(self):
+        source = Image.new("RGBA", (32, 32), (120, 80, 60, 255))
+        fast = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+        ImageDraw.Draw(fast).ellipse(
+            (8, 8, 23, 23),
+            fill=(120, 80, 60, 255),
+        )
+        refined = _soften_alpha_edges(fast)
+        with patch.dict(os.environ, {
+            "PRODUCT_ALPHA_MATTING": "auto",
+            "PRODUCT_VITMATTE": "0",
+        }, clear=False), patch("main._REMBG_SESSION", None), patch(
+            "main._REMBG_MODEL",
+            "",
+        ), patch("rembg.new_session", return_value=object()), patch(
+            "rembg.remove",
+            side_effect=[fast, refined],
+        ) as remove:
+            _run_rembg(source)
+        self.assertEqual(remove.call_count, 2)
+        self.assertFalse(remove.call_args_list[0].kwargs["alpha_matting"])
+        self.assertFalse(remove.call_args_list[0].kwargs["post_process_mask"])
+        self.assertTrue(remove.call_args_list[1].kwargs["alpha_matting"])
+        self.assertFalse(remove.call_args_list[1].kwargs["post_process_mask"])
+
+    def test_product_adaptive_mode_skips_second_inference_for_soft_mask(self):
+        source = Image.new("RGBA", (32, 32), (120, 80, 60, 255))
+        fast_binary = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+        ImageDraw.Draw(fast_binary).ellipse(
+            (8, 8, 23, 23),
+            fill=(120, 80, 60, 255),
+        )
+        soft = _soften_alpha_edges(fast_binary)
+        with patch.dict(os.environ, {
+            "PRODUCT_ALPHA_MATTING": "auto",
+            "PRODUCT_VITMATTE": "0",
+        }, clear=False), patch("main._REMBG_SESSION", None), patch(
+            "main._REMBG_MODEL",
+            "",
+        ), patch("rembg.new_session", return_value=object()), patch(
+            "rembg.remove",
+            return_value=soft,
+        ) as remove:
+            _run_rembg(source)
+        self.assertEqual(remove.call_count, 1)
+        self.assertFalse(remove.call_args.kwargs["alpha_matting"])
+        self.assertFalse(remove.call_args.kwargs["post_process_mask"])
+
+    def test_product_cutout_softens_binary_alpha_edges(self):
+        source = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+        ImageDraw.Draw(source).ellipse(
+            (30, 30, 169, 169),
+            fill=(120, 80, 60, 255),
+        )
+        softened = _soften_alpha_edges(source)
+        values = {
+            value
+            for _, value in softened.getchannel("A").getcolors(maxcolors=100000)
+        }
+        self.assertTrue(any(0 < value < 255 for value in values))
+
     def test_learned_layout_model(self):
         from learned_layout import adaptive_palette, create_document, load_model
 
@@ -450,6 +622,245 @@ class PosterPipelineTests(unittest.TestCase):
         result = evaluate_document(document)
         self.assertLess(result["scores"]["no_overlap"], 100)
         self.assertTrue(result["suggestions"])
+
+    def test_quality_evaluator_detects_text_outside_own_box(self):
+        document = {
+            "canvas": {"width": 1080, "height": 1350},
+            "elements": [{
+                "type": "text",
+                "role": "title",
+                "content": "这是一段明显超过文本框容量的长文字",
+                "x": 100,
+                "y": 100,
+                "width": 120,
+                "height": 40,
+                "fontSize": 80,
+                "fontWeight": 700,
+                "fontFamily": "sans",
+                "lineHeight": 90,
+            }],
+        }
+        result = evaluate_document(document)
+        self.assertLess(result["scores"]["readability"], 100)
+        self.assertTrue(any("JSON 文本框" in item for item in result["suggestions"]))
+
+    def test_renderer_rotates_text_around_its_box_center(self):
+        from api import _render
+
+        def bounds_for(rotation):
+            document = {
+                "canvas": {
+                    "width": 240,
+                    "height": 240,
+                    "backgroundColor": "#ffffff",
+                },
+                "elements": [{
+                    "id": "rotated-title",
+                    "type": "text",
+                    "role": "title",
+                    "content": "测试",
+                    "x": 60,
+                    "y": 100,
+                    "width": 120,
+                    "height": 40,
+                    "fontSize": 32,
+                    "fontWeight": 700,
+                    "fontFamily": "sans",
+                    "rotation": rotation,
+                    "zIndex": 1,
+                    "color": "#000000",
+                    "textAlign": "left",
+                    "verticalAlign": "top",
+                    "lineHeight": 38,
+                }],
+            }
+            image = _render(document).convert("RGB")
+            points = [
+                (x, y)
+                for y in range(image.height)
+                for x in range(image.width)
+                if image.getpixel((x, y)) != (255, 255, 255)
+            ]
+            return (
+                min(x for x, _ in points),
+                min(y for _, y in points),
+                max(x for x, _ in points),
+                max(y for _, y in points),
+            )
+
+        horizontal = bounds_for(0)
+        vertical = bounds_for(90)
+        self.assertGreater(horizontal[2] - horizontal[0], horizontal[3] - horizontal[1])
+        self.assertGreater(vertical[3] - vertical[1], vertical[2] - vertical[0])
+
+    def test_renderer_does_not_clip_text_below_font_ascender_offset(self):
+        from api import _render
+
+        def bounds_for(height):
+            document = {
+                "canvas": {
+                    "width": 900,
+                    "height": 400,
+                    "backgroundColor": "#ffffff",
+                },
+                "elements": [{
+                    "id": "title",
+                    "type": "text",
+                    "role": "title",
+                    "content": "春意绽放",
+                    "x": 50,
+                    "y": 20,
+                    "width": 800,
+                    "height": height,
+                    "fontSize": 195,
+                    "fontWeight": 700,
+                    "fontFamily": "sans",
+                    "rotation": 0,
+                    "zIndex": 1,
+                    "color": "#000000",
+                    "textAlign": "left",
+                    "verticalAlign": "top",
+                    "lineHeight": 230,
+                }],
+            }
+            image = _render(document).convert("RGB")
+            points = [
+                (x, y)
+                for y in range(image.height)
+                for x in range(image.width)
+                if image.getpixel((x, y)) != (255, 255, 255)
+            ]
+            return (
+                min(x for x, _ in points),
+                min(y for _, y in points),
+                max(x for x, _ in points),
+                max(y for _, y in points),
+            )
+
+        self.assertEqual(bounds_for(206), bounds_for(300))
+
+    def test_renderer_lays_out_vertical_subtitle_without_shrinking(self):
+        from api import _render
+
+        document = {
+            "canvas": {"width": 240, "height": 520, "backgroundColor": "#ffffff"},
+            "elements": [{
+                "id": "vertical-subtitle",
+                "type": "text",
+                "role": "subtitle",
+                "content": "上下左右",
+                "x": 60,
+                "y": 20,
+                "width": 120,
+                "height": 470,
+                "fontSize": 80,
+                "fontWeight": 700,
+                "fontFamily": "sans",
+                "rotation": 0,
+                "zIndex": 1,
+                "color": "#000000",
+                "textAlign": "left",
+                "verticalAlign": "top",
+                "lineHeight": 96,
+                "writingMode": "vertical",
+                "preserveReferenceFontSize": True,
+            }],
+        }
+        image = _render(document).convert("RGB")
+        points = [
+            (x, y)
+            for y in range(image.height)
+            for x in range(image.width)
+            if image.getpixel((x, y)) != (255, 255, 255)
+        ]
+        width = max(x for x, _ in points) - min(x for x, _ in points)
+        height = max(y for _, y in points) - min(y for _, y in points)
+        self.assertGreater(height, width * 1.8)
+
+    def test_renderer_rotates_image_around_its_box_center(self):
+        from api import _render
+
+        with tempfile.TemporaryDirectory() as temporary:
+            asset = Path(temporary) / "rotated-product.png"
+            Image.new("RGBA", (120, 40), (190, 55, 75, 255)).save(asset)
+
+            def bounds_for(rotation):
+                document = {
+                    "canvas": {
+                        "width": 240,
+                        "height": 240,
+                        "backgroundColor": "#ffffff",
+                    },
+                    "elements": [{
+                        "id": "rotated-image",
+                        "type": "image",
+                        "role": "decoration",
+                        "src": "/generated/rotated-product.png",
+                        "x": 60,
+                        "y": 100,
+                        "width": 120,
+                        "height": 40,
+                        "rotation": rotation,
+                        "opacity": 1,
+                        "zIndex": 1,
+                    }],
+                }
+                with patch("api._asset_path", return_value=asset):
+                    image = _render(document).convert("RGB")
+                points = [
+                    (x, y)
+                    for y in range(image.height)
+                    for x in range(image.width)
+                    if image.getpixel((x, y)) != (255, 255, 255)
+                ]
+                return (
+                    min(x for x, _ in points),
+                    min(y for _, y in points),
+                    max(x for x, _ in points),
+                    max(y for _, y in points),
+                )
+
+            horizontal = bounds_for(0)
+            vertical = bounds_for(90)
+            self.assertGreater(
+                horizontal[2] - horizontal[0],
+                horizontal[3] - horizontal[1],
+            )
+            self.assertGreater(
+                vertical[3] - vertical[1],
+                vertical[2] - vertical[0],
+            )
+
+    def test_renderer_applies_image_layer_crop(self):
+        from api import _render
+
+        with tempfile.TemporaryDirectory() as temporary:
+            asset = Path(temporary) / "two-colors.png"
+            source = Image.new("RGBA", (100, 100), (220, 40, 40, 255))
+            ImageDraw.Draw(source).rectangle((50, 0, 99, 99), fill=(30, 80, 210, 255))
+            source.save(asset)
+            document = {
+                "canvas": {"width": 100, "height": 100, "backgroundColor": "#ffffff"},
+                "elements": [{
+                    "id": "cropped",
+                    "type": "image",
+                    "role": "decoration",
+                    "src": "/generated/two-colors.png",
+                    "x": 0,
+                    "y": 0,
+                    "width": 100,
+                    "height": 100,
+                    "crop": {"x": 0.5, "y": 0, "width": 0.5, "height": 1},
+                    "rotation": 0,
+                    "opacity": 1,
+                    "zIndex": 1,
+                }],
+            }
+            with patch("api._asset_path", return_value=asset):
+                image = _render(document).convert("RGB")
+            red, green, blue = image.getpixel((50, 50))
+            self.assertGreater(blue, red)
+            self.assertGreater(blue, green)
 
     def test_poster_design_template_adapter(self):
         converted = normalize_template({

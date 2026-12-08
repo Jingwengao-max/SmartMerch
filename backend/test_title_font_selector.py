@@ -4,7 +4,13 @@ from pathlib import Path
 
 from template_compiler import compile_analysis
 from template_instantiate import instantiate_template
-from title_font_selector import TITLE_FONT_GROUPS, choose_title_font_group
+from title_font_selector import (
+    TITLE_FONT_GROUPS,
+    choose_body_font,
+    choose_title_font_group,
+    inferred_style_traits,
+    score_title_font,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -76,6 +82,31 @@ class TitleFontSelectorTests(unittest.TestCase):
         title = next(item for item in document["elements"] if item["role"] == "title")
         self.assertEqual(title["fontFamily"], "kuaile")
         self.assertNotIn("fontSelection", title)
+
+    def test_style_scores_rank_fonts_before_rendered_size(self):
+        style = {"adjectives": ["奢华", "精致"]}
+        title = "柔光粉金女士香水"
+        scores = {
+            font_id: score_title_font(font_id, style, title)["styleScore"]
+            for font_id in TITLE_FONT_GROUPS["luxury"]
+        }
+        self.assertGreater(scores["heart_serif"], scores["qingke"])
+        self.assertIn("luxury", inferred_style_traits(style, title))
+
+    def test_body_font_is_one_readable_font_per_style(self):
+        expected = {
+            "极简留白咖啡杯": "sans",
+            "柔光粉金女士香水": "serif",
+            "中秋国潮茶礼": "wenkai",
+            "桌面式智能摄像设备": "clear_gothic",
+            "企业年度财务报告": "neo_xihei",
+        }
+        for title, font_id in expected.items():
+            with self.subTest(title=title):
+                self.assertEqual(
+                    choose_body_font({}, title)["fontId"],
+                    font_id,
+                )
 
 
 if __name__ == "__main__":

@@ -281,6 +281,24 @@ def _append_shape_fallback(document: dict[str, Any], slot: dict[str, Any],
     return element
 
 
+def _simple_render_subject(subject: str) -> str:
+    """Reduce an over-specified plan to one static, renderable object."""
+    text = re.split(r"[，,；;。]", subject.strip(), maxsplit=1)[0].strip()
+    for phrase in (
+        "无接触支撑状态",
+        "无接触支撑",
+        "磁悬浮",
+        "悬浮的",
+        "悬浮",
+        "动态平衡感",
+        "内部结构",
+        "精密结构",
+        "机关",
+    ):
+        text = text.replace(phrase, "")
+    return re.sub(r"\s+", "", text) or subject.strip()
+
+
 def fill_required_decoration_slots(
     document: dict[str, Any],
     slots: list[dict[str, Any]],
@@ -298,6 +316,7 @@ def fill_required_decoration_slots(
     for index, slot in enumerate(slots, start=1):
         slot_id = str(slot["slotId"])
         subject_prompt = (slot_prompts or {}).get(slot_id, "").strip()
+        simple_subject = _simple_render_subject(subject_prompt or poster_prompt)
         kind = str(slot.get("kind", "")).strip()
         context = " ".join([
             poster_prompt,
@@ -306,18 +325,27 @@ def fill_required_decoration_slots(
             f"槽位尺寸：{slot.get('width', 1)}×{slot.get('height', 1)}像素",
         ])
         attempt_prompts = [
-            f"{subject_prompt or poster_prompt}。{context}",
+            (
+                subject_prompt or poster_prompt,
+                f"{subject_prompt or poster_prompt}。{context}",
+            ),
         ]
         if kind == "真实物品":
             attempt_prompts.append(
-                f"唯一主体：{subject_prompt or poster_prompt}。"
-                "只画这个真实、完整、可辨识的实体物品本身。"
-                "禁止铁艺框架、金属镂空框、装饰边框、抽象线条、线稿或图标。"
+                (
+                    simple_subject,
+                    f"{simple_subject}。"
+                    "只画这个静态、完整、可辨识的真实实体物品本身。"
+                    "禁止铁艺框架、金属镂空框、装饰边框、抽象线条、"
+                    "线稿、图标、悬浮状态和机械结构。",
+                )
             )
         else:
             attempt_prompts.append(
-                f"唯一主体：{subject_prompt or poster_prompt}。"
-                "只画指定主体，不要扩写成复杂装饰框。"
+                (
+                    simple_subject,
+                    f"{simple_subject}。只画指定主体，不要扩写成复杂装饰框。",
+                )
             )
         record = {
             "slotId": slot_id,
@@ -327,11 +355,14 @@ def fill_required_decoration_slots(
         }
         generated = None
         selected_attempt = None
-        for attempt_index, attempt_prompt in enumerate(attempt_prompts, start=1):
+        for attempt_index, (attempt_subject, attempt_prompt) in enumerate(
+            attempt_prompts,
+            start=1,
+        ):
             generation_slot = {
                 **slot,
                 "kind": kind,
-                "subjectPrompt": subject_prompt,
+                "subjectPrompt": attempt_subject,
                 "posterPrompt": poster_prompt,
             }
             generation_slot.pop("_lastGenerationError", None)
@@ -360,6 +391,7 @@ def fill_required_decoration_slots(
             )
             record["attempts"].append({
                 "attempt": attempt_index,
+                "expectedSubject": attempt_subject,
                 "prompt": attempt_prompt,
                 "fullPrompt": (
                     candidate.get("generationPrompt", "")
@@ -368,6 +400,8 @@ def fill_required_decoration_slots(
                 ),
                 "asset": candidate.get("src") if isinstance(candidate, dict) else "",
                 "rawAsset": generation_slot.get("_lastRawPath", ""),
+                "cutoutDiagnostics": generation_slot.get("_lastTransparency"),
+                "salvage": generation_slot.get("_lastSalvage"),
                 "validation": validation,
                 "error": generation_slot.get("_lastGenerationError", ""),
             })
@@ -412,7 +446,7 @@ def fill_required_decoration_slots(
                 "procedural",
             )
             element["selectionReason"] = (
-                "两次图片生成均未通过语义校验，使用语义化兜底装饰"
+                "两次图片生成均未通过抠图或语义验收，使用语义化兜底装饰"
             )
         except Exception:
             element = _append_shape_fallback(

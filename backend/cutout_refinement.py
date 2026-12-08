@@ -1,0 +1,87 @@
+"""Shared alpha-matte quality checks and light edge refinement."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from PIL import Image, ImageChops, ImageFilter
+
+
+def matting_mode(env_name: str, default: str = "auto") -> str:
+    """Return auto, always, or off from a user-facing environment setting."""
+    value = os.getenv(env_name, "").strip().lower()
+    if not value:
+        return default
+    if value in {"1", "true", "yes", "on", "always"}:
+        return "always"
+    if value in {"0", "false", "no", "off", "never"}:
+        return "off"
+    return "auto"
+
+
+def alpha_profile(image: Image.Image) -> dict[str, Any]:
+    """Measure whether a mask has useful soft transitions and clean borders."""
+    alpha = image.convert("RGBA").getchannel("A")
+    histogram = alpha.histogram()
+    visible = sum(histogram[17:])
+    partial = sum(histogram[17:240])
+    width, height = alpha.size
+    band = max(2, round(min(width, height) * 0.035))
+    border_values = []
+    border_values.extend(alpha.crop((0, 0, width, band)).get_flattened_data())
+    border_values.extend(alpha.crop((0, height - band, width, height)).get_flattened_data())
+    border_values.extend(alpha.crop((0, 0, band, height)).get_flattened_data())
+    border_values.extend(alpha.crop((width - band, 0, width, height)).get_flattened_data())
+    border_visible = sum(value > 16 for value in border_values) / max(1, len(border_values))
+    return {
+        "visiblePixels": visible,
+        "partialRatio": round(partial / max(1, visible), 6),
+        "visibleBorderRatio": round(border_visible, 6),
+    }
+
+
+def needs_alpha_refinement(image: Image.Image) -> tuple[bool, dict[str, Any]]:
+    """Use matting only for hard-edged or still-contaminated masks."""
+    profile = alpha_profile(image)
+    needs = (
+        profile["visiblePixels"] == 0
+        or profile["partialRatio"] < 0.005
+        or profile["visibleBorderRatio"] > 0.35
+    )
+    return needs, profile
+
+
+def soften_alpha_edges(image: Image.Image, radius: float = 0.3) -> Image.Image:
+    """Apply a small final antialias pass without changing the silhouette."""
+    rgba = image.convert("RGBA")
+    rgba.putalpha(rgba.getchannel("A").filter(ImageFilter.GaussianBlur(radius)))
+    return rgba
+
+
+def refine_cutout_with_masks(
+    source: Image.Image,
+    automatic: Image.Image,
+    keep_mask: Image.Image,
+    erase_mask: Image.Image,
+    *,
+    feather_radius: float = 1.2,
+) -> Image.Image:
+    """Merge rough keep/erase brush strokes into an automatic alpha matte."""
+    original = source.convert("RGBA")
+    auto = automatic.convert("RGBA")
+    if auto.size != original.size:
+        auto = auto.resize(original.size, Image.Resampling.LANCZOS)
+    keep = keep_mask.convert("L").resize(original.size, Image.Resampling.LANCZOS)
+    erase = erase_mask.convert("L").resize(original.size, Image.Resampling.LANCZOS)
+    if feather_radius > 0:
+        keep = keep.filter(ImageFilter.GaussianBlur(feather_radius))
+        erase = erase.filter(ImageFilter.GaussianBlur(feather_radius))
+
+    rgb = Image.composite(original.convert("RGB"), auto.convert("RGB"), keep)
+    keep_alpha = ImageChops.multiply(keep, original.getchannel("A"))
+    alpha = ImageChops.lighter(auto.getchannel("A"), keep_alpha)
+    alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
+    result = rgb.convert("RGBA")
+    result.putalpha(alpha)
+    return soften_alpha_edges(result, 0.25)

@@ -37,13 +37,28 @@ class TemplateCompilerTests(unittest.TestCase):
         self.assertEqual(title["bindTo"], "title")
         self.assertEqual(title["opacity"], 0.85)
         self.assertEqual(title["style"]["referenceFontSize"], 108)
+        self.assertEqual(title["defaultText"], "")
         self.assertEqual(fields["title"]["maxChars"], 9)
-        self.assertTrue(fields["product"]["required"])
+
+    def test_preserves_analysis_rotation_for_generated_layers(self):
+        analysis = json.loads(
+            (ROOT / "training" / "template_analysis_sample.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        analysis["observations"][0]["rotation"] = -17.5
+        template = compile_analysis(analysis)
+        layer = next(
+            item for item in template["layers"]
+            if item["id"] == analysis["observations"][0]["id"]
+        )
+        self.assertEqual(layer["rotation"], -17.5)
 
     def test_compiles_background_as_solid_color_and_preserves_review_flags(self):
         template = compile_analysis(self.analysis)
         self.assertEqual(template["background"]["mode"], "solid")
         self.assertEqual(template["background"]["color"], "#f7f0df")
+        self.assertEqual(template["background"]["texture"], "none")
         self.assertNotIn("sourceUrl", template["background"])
         self.assertNotIn("cleanupMasks", template["background"])
         self.assertNotIn("sourceUrl", template["source"])
@@ -53,6 +68,30 @@ class TemplateCompilerTests(unittest.TestCase):
             item for item in template["constraints"] if item["target"] == "feature"
         )
         self.assertEqual(feature_constraint["safeBBox"], feature["bbox"])
+
+    def test_preserves_background_texture_settings(self):
+        analysis = json.loads(json.dumps(self.analysis))
+        analysis["background"].update({
+            "texture": "linen",
+            "textureIntensity": 0.16,
+            "textureScale": 1.8,
+        })
+        template = compile_analysis(analysis)
+        self.assertEqual(template["background"]["texture"], "linen")
+        self.assertEqual(template["background"]["textureIntensity"], 0.16)
+        self.assertEqual(template["background"]["textureScale"], 1.8)
+
+    def test_preserves_vertical_writing_mode(self):
+        analysis = json.loads(json.dumps(self.analysis))
+        title = next(
+            item for item in analysis["observations"]
+            if item.get("id") == "title"
+        )
+        title["bbox"] = [0.1, 0.1, 0.12, 0.62]
+        title["style"]["writingMode"] = "vertical"
+        template = compile_analysis(analysis)
+        layer = next(item for item in template["layers"] if item["id"] == title["id"])
+        self.assertEqual(layer["style"]["writingMode"], "vertical")
 
     def test_rejects_invalid_normalized_bbox(self):
         broken = json.loads(json.dumps(self.analysis))
@@ -121,10 +160,9 @@ class TemplateCompilerTests(unittest.TestCase):
             {item["target"] for item in normalized["constraints"]},
         )
         title = normalized["layers"][0]
-        self.assertEqual(title["style"]["fontSize"], 220)
-        self.assertEqual(title["style"]["referenceFontSize"], 220)
-        self.assertEqual(title["style"]["reportedFontSize"], 288)
-        self.assertEqual(title["style"]["fontSizeSource"], "vision-clamped-to-bbox")
+        self.assertEqual(title["style"]["fontSize"], 288)
+        self.assertEqual(title["style"]["referenceFontSize"], 288)
+        self.assertTrue(title["style"]["preserveReferenceFontSize"])
 
     def test_keeps_decoration_bbox_as_a_reusable_slot(self):
         analysis = json.loads(json.dumps(self.analysis))
@@ -149,6 +187,30 @@ class TemplateCompilerTests(unittest.TestCase):
         self.assertEqual(decoration["bbox"], [0.72, 0.12, 0.14, 0.18])
         self.assertEqual(decoration["description"], "主标题右下角的装饰物")
         self.assertEqual(decoration["importance"], "secondary")
+
+    def test_color_block_compiles_to_programmatic_shape_without_field(self):
+        analysis = json.loads(json.dumps(self.analysis))
+        analysis["observations"].append({
+            "id": "color-block",
+            "type": "image",
+            "roleCandidate": "colorBlock",
+            "fill": "#416b82",
+            "bbox": [0.7, 0.1, 0.2, 0.3],
+            "rotation": 12.5,
+            "zIndex": 2,
+            "opacity": 0.72,
+        })
+        template = compile_analysis(analysis)
+        layer = next(item for item in template["layers"] if item["id"] == "color-block")
+        self.assertEqual(layer["type"], "shape")
+        self.assertEqual(layer["shape"], "rect")
+        self.assertEqual(layer["fill"], "#416b82")
+        self.assertEqual(layer["rotation"], 12.5)
+        self.assertEqual(layer["opacity"], 0.72)
+        self.assertNotIn(
+            "color-block",
+            {item.get("key") for item in template["fields"]},
+        )
 
 
 if __name__ == "__main__":

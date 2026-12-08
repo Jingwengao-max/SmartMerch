@@ -3,10 +3,21 @@ import { ref, computed } from 'vue'
 import { useStudio } from '@/composables/useStudio'
 import PosterPreview from './PosterPreview.vue'
 import LayerEditor from './LayerEditor.vue'
+import CutoutPainter from './CutoutPainter.vue'
 
-const { state, step, selectedCandidate, selectedStyle, previewTitle, setFile, updateEditorDocument } = useStudio()
+const {
+  state,
+  step,
+  selectedCandidate,
+  selectedStyle,
+  previewTitle,
+  setFile,
+  updateEditorDocument,
+  applyManualCutout,
+} = useStudio()
 
 const dragging = ref(false)
+const painterOpen = ref(false)
 
 const posterStyle = computed(() => selectedStyle.value ?? {
   bg: '#f3efe6', fg: '#2b2723', name: '学习版式', en: 'Learned Layout',
@@ -29,6 +40,15 @@ function onDrop(e: DragEvent) {
   dragging.value = false
   const file = e.dataTransfer?.files?.[0]
   if (file) setFile(file)
+}
+
+async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
+  try {
+    await applyManualCutout(payload.keepMask, payload.eraseMask)
+    painterOpen.value = false
+  } catch {
+    // Error remains visible in the shared studio state.
+  }
 }
 </script>
 
@@ -78,7 +98,15 @@ function onDrop(e: DragEvent) {
             <img :src="state.image" alt="商品" class="w-full" />
           </div>
           <figcaption class="mt-3 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.18em]">
-            <span class="text-sage">✓ 已去除背景</span>
+            <span class="flex items-center gap-3">
+              <span class="text-sage">✓ 已去除背景</span>
+              <button
+                v-if="state.jobId"
+                type="button"
+                class="border-b border-ink/40 pb-0.5 normal-case tracking-normal text-ink-soft hover:border-ink hover:text-ink"
+                @click="painterOpen = true"
+              >{{ state.cutoutManuallyRefined ? '继续修整抠图' : '手动修整抠图' }}</button>
+            </span>
             <span class="text-ink-faint">{{ state.imageName }}</span>
           </figcaption>
         </figure>
@@ -110,5 +138,15 @@ function onDrop(e: DragEvent) {
         <template v-else>Fig. 02 — 学习版式 · 准备就绪</template>
       </p>
     </div>
+
+    <CutoutPainter
+      :open="painterOpen"
+      :job-id="state.jobId"
+      :original-url="state.originalImage"
+      :cutout-url="state.cutoutUrl"
+      :busy="state.refiningCutout"
+      @close="painterOpen = false"
+      @apply="applyPainter"
+    />
   </div>
 </template>

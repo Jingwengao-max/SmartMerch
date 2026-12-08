@@ -24,6 +24,8 @@ class TemplateCopywriterTests(unittest.TestCase):
         self.assertIn("title: 主标题", prompt)
         self.assertIn("points: 核心卖点", prompt)
         self.assertNotIn("product: 商品图片", prompt)
+        self.assertIn("不得继承参考海报", prompt)
+        self.assertIn("用户提供的品牌、商品名和文字信息具有最高优先级", prompt)
 
     def test_normalizes_text_and_list_fields(self):
         result = _normalize({
@@ -41,6 +43,7 @@ class TemplateCopywriterTests(unittest.TestCase):
         )
         self.assertNotIn("product", result["copywriting"][0])
         self.assertNotIn("unexpected", result["copywriting"][0])
+        self.assertEqual(result["warning"], "")
 
 
 if __name__ == "__main__":

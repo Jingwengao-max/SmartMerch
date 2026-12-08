@@ -1,19 +1,21 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import numpy as np
 from PIL import Image, ImageDraw
 
 from decoration_generator import (
+    DECORATION_NO_TEXT_GUARD,
     DECORATION_PROMPT_GUARD,
-    _background_key_color,
     _generation_prompt,
     _has_transparent_corners,
     _prepare_image,
-    _remove_flat_background,
+    _remove_background_with_model,
+    _remove_detached_alpha_artifacts,
     _request_size,
+    _soften_alpha_edges,
     _validate_decoration_asset,
 )
 from decoration_service import fill_required_decoration_slots
@@ -51,6 +53,16 @@ class DecorationServiceTests(unittest.TestCase):
                 "opacity": 0.7,
             },
         ]
+
+    def test_detached_text_residue_is_removed_without_cropping_subject(self):
+        image = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((80, 50, 220, 190), fill=(120, 80, 60, 255))
+        draw.rectangle((20, 250, 280, 270), fill=(20, 20, 20, 255))
+        cleaned, removed = _remove_detached_alpha_artifacts(image)
+        self.assertGreater(removed, 0)
+        self.assertLess(cleaned.height, 300)
+        self.assertIsNotNone(cleaned.getchannel("A").getbbox())
 
     def test_every_slot_is_filled_when_generation_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -153,45 +165,72 @@ class DecorationServiceTests(unittest.TestCase):
     def test_generator_prompt_has_strict_no_text_and_center_rules(self):
         self.assertEqual(
             DECORATION_PROMPT_GUARD,
-            "素材应位于图片正中央，边界分明，用易于抠图的纯色背景。不允许有文字。",
+            "素材应位于图片正中央，边界分明，用易于抠图的纯色背景。"
+            "画面文字数量必须严格为 0，任何文字内容都不可接受。",
         )
 
-    def test_generation_prompt_forces_a_chroma_key_without_shadows(self):
-        background = _background_key_color(
-            ["#c64c22", "#6f2416", "#f7f0df"]
-        )
-        self.assertEqual(background, (0, 255, 0))
-        prompt = _generation_prompt(
+    def test_generation_prompt_uses_an_unspecified_contrasting_flat_backdrop(self):
+        prompt_text = _generation_prompt(
             "一枚黄铜铆钉",
             ["#c64c22", "#6f2416", "#f7f0df"],
             1.0,
-            background,
         )
-        self.assertIn("背景只能是统一的亮绿色 #00FF00", prompt)
-        self.assertIn("整张画布除主体以外的每个像素", prompt)
-        self.assertIn("不得改成白色、灰色、浅绿色或其他绿色", prompt)
-        self.assertIn("不得出现透明底、渐变", prompt)
-        self.assertIn("投影或倒影", prompt)
-        self.assertIn("镂空和网眼内部必须露出同一背景色", prompt)
+        spec = json.loads(prompt_text.split("\n", 1)[1])
+        requirements = "\n".join(spec["硬性要求"])
+        self.assertIn("画面文字数量必须严格为 0", prompt_text)
+        self.assertIn("禁止出现任何汉字、英文字母、数字、标点", prompt_text)
+        self.assertIn("严禁把素材画成海报", prompt_text)
+        self.assertIn("植物图鉴", prompt_text)
+        self.assertEqual(
+            spec["最高优先级约束"][0],
+            DECORATION_NO_TEXT_GUARD,
+        )
+        self.assertIn("背景只能是一个与主体明显区分的均匀纯色", requirements)
+        self.assertIn("镂空和网眼内部保持为同一背景色", requirements)
+        self.assertIn("不得出现透明底、渐变", requirements)
+        self.assertIn("投影、倒影", requirements)
+        self.assertNotIn("#00FF00", prompt_text)
+        self.assertNotIn("画面主题", spec)
+        self.assertEqual(
+            spec["参考配色"]["来源"],
+            "模板解析得到的配色",
+        )
 
     def test_real_item_prompt_puts_subject_and_kind_before_background_rules(self):
-        prompt = _generation_prompt(
+        prompt_text = _generation_prompt(
             "自然写实。一小片干燥的橄榄叶",
             ["#008000", "#90EE90", "#F5F5DC"],
             1.0,
-            (0, 255, 0),
             kind="真实物品",
+            slot={
+                "subjectPrompt": "一小片干燥的橄榄叶",
+                "visualStyle": "自然写实",
+                "product": {
+                    "name": "Terra Cup",
+                    "shape": "square",
+                    "mainColorRgb": [107, 132, 134],
+                },
+                "position": "下中",
+                "importance": "secondary",
+                "width": 145,
+                "height": 149,
+            },
         )
-        self.assertTrue(prompt.startswith(
-            "画面唯一主体：自然写实。一小片干燥的橄榄叶。"
+        spec = json.loads(prompt_text.split("\n", 1)[1])
+        self.assertEqual(spec["主体"]["内容"], "一小片干燥的橄榄叶")
+        self.assertEqual(spec["主体"]["类型"], "真实物品")
+        self.assertEqual(spec["风格"], "自然写实")
+        self.assertEqual(spec["商品"]["名称"], "Terra Cup")
+        self.assertEqual(spec["商品"]["主色RGB"], [107, 132, 134])
+        self.assertEqual(spec["装饰位置"]["区域"], "下中")
+        self.assertEqual(spec["装饰位置"]["主次"], "secondary")
+        self.assertEqual(spec["槽位尺寸"]["宽"], 145)
+        self.assertEqual(spec["槽位尺寸"]["高"], 149)
+        self.assertTrue(any(
+            "单个、完整、可辨识的真实实体物品" in item
+            for item in spec["硬性要求"]
         ))
-        self.assertIn("单个、完整、可辨识的真实实体物品", prompt)
-        self.assertIn("禁止铁艺框架、金属镂空框", prompt)
-        self.assertLess(
-            prompt.index("关键主体约束") if "关键主体约束" in prompt
-            else prompt.index("单个、完整"),
-            prompt.index("背景只能是统一的亮绿色"),
-        )
+        self.assertNotIn("画面主题", spec)
 
     def test_semantic_validator_rejects_decorative_frame_for_real_item(self):
         response = Mock()
@@ -268,6 +307,45 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertTrue(validation["allowed"])
         self.assertFalse(validation["hardFailure"])
 
+    def test_frame_and_single_subject_flags_do_not_block_matching_asset(self):
+        response = Mock()
+        response.status_code = 200
+        response.ok = True
+        response.raise_for_status.return_value = None
+        response.json.return_value = {
+            "choices": [{
+                "message": {
+                    "content": (
+                        '{"has_text":false,"single_subject":false,'
+                        '"full_poster":true,"matches_request":true,'
+                        '"is_real_object":true,'
+                        '"is_decorative_frame":false,'
+                        '"observed_subject":"一片真实橄榄叶",'
+                        '"reason":"主体匹配，细线由叶片结构组成"}'
+                    ),
+                },
+            }],
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "decor.png"
+            Image.new("RGBA", (64, 64), (200, 80, 50, 255)).save(path)
+            with patch(
+                "decoration_generator.ai_configured",
+                return_value=True,
+            ), patch.dict("os.environ", {
+                "AI_API_URL": "https://example.test/v1",
+                "AI_API_KEY": "test",
+            }, clear=False), patch("requests.post", return_value=response):
+                validation = _validate_decoration_asset(
+                    path,
+                    "一片真实橄榄叶",
+                    "真实物品",
+                )
+        self.assertTrue(validation["allowed"])
+        self.assertFalse(validation["hardFailure"])
+        self.assertFalse(validation["singleSubject"])
+        self.assertTrue(validation["fullPoster"])
+
     def test_real_item_retries_after_semantic_mismatch_and_logs_result(self):
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary) / "generated"
@@ -275,6 +353,7 @@ class DecorationServiceTests(unittest.TestCase):
             slot = {
                 **self._slots()[0],
                 "kind": "真实物品",
+                "visualStyle": "自然写实",
             }
             prompts = []
 
@@ -303,7 +382,7 @@ class DecorationServiceTests(unittest.TestCase):
                 document,
                 [slot],
                 poster_prompt="当前商品：Terra Cup",
-                slot_prompts={slot["slotId"]: "自然写实。一片橄榄叶"},
+                slot_prompts={slot["slotId"]: "一片橄榄叶"},
                 palette=["#008000", "#90EE90", "#F5F5DC"],
                 output_dir=output_dir,
                 public_prefix="/generated/decorations/generated",
@@ -312,8 +391,8 @@ class DecorationServiceTests(unittest.TestCase):
             )
 
         self.assertEqual(len(prompts), 2)
-        self.assertTrue(prompts[0].startswith("自然写实。一片橄榄叶"))
-        self.assertTrue(prompts[1].startswith("唯一主体：自然写实。一片橄榄叶"))
+        self.assertTrue(prompts[0].startswith("一片橄榄叶"))
+        self.assertTrue(prompts[1].startswith("一片橄榄叶"))
         self.assertEqual(resolved[0]["sourceStrategy"], "generated")
         record = generation_log[slot["slotId"]]
         self.assertEqual(len(record["attempts"]), 2)
@@ -321,34 +400,79 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertTrue(record["attempts"][1]["validation"]["allowed"])
         self.assertEqual(record["selected"]["sourceStrategy"], "generated")
 
-    def test_flat_background_inside_transparent_margin_is_removed(self):
-        source = Image.new("RGBA", (400, 400), (0, 0, 0, 0))
+    def test_over_specified_real_item_retry_uses_simple_static_object(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "generated"
+            document = {"canvas": {"width": 1080, "height": 1440}, "elements": []}
+            slot = {
+                **self._slots()[0],
+                "kind": "真实物品",
+                "visualStyle": "金属科技风",
+            }
+            attempts = []
+
+            def generate(_slot, prompt, _palette, directory, _prefix):
+                attempts.append({
+                    "prompt": prompt,
+                    "expected": _slot["subjectPrompt"],
+                })
+                directory.mkdir(parents=True, exist_ok=True)
+                path = directory / f"generated_{len(attempts)}.png"
+                Image.new("RGBA", (200, 200), (180, 70, 45, 255)).save(path)
+                return {
+                    "src": f"/generated/decorations/generated/{path.name}",
+                    "width": 200,
+                    "height": 200,
+                    "validation": {
+                        "checked": True,
+                        "allowed": len(attempts) == 2,
+                        "hardFailure": False,
+                        "reason": "简化主体匹配" if len(attempts) == 2 else "过于复杂",
+                    },
+                }
+
+            log = {}
+            fill_required_decoration_slots(
+                document,
+                [slot],
+                poster_prompt="当前商品：桌面摄像机",
+                slot_prompts={
+                    slot["slotId"]: "一个微型环形磁悬浮支架，无接触支撑",
+                },
+                palette=["#222222", "#aaaaaa", "#ffffff"],
+                output_dir=output_dir,
+                public_prefix="/generated/decorations/generated",
+                image_generator=generate,
+                generation_log=log,
+            )
+
+        self.assertEqual(attempts[1]["expected"], "一个微型环形支架")
+        self.assertIn("静态", attempts[1]["prompt"])
+        self.assertEqual(
+            log[slot["slotId"]]["attempts"][1]["expectedSubject"],
+            "一个微型环形支架",
+        )
+
+    def test_pure_background_uses_segmentation_instead_of_color_keying(self):
+        source = Image.new("RGBA", (400, 400), (236, 232, 220, 255))
         draw = ImageDraw.Draw(source)
-        draw.rectangle((25, 25, 374, 374), fill=(0, 255, 0, 255))
         draw.ellipse((80, 80, 319, 319), outline=(20, 20, 20, 255), width=10)
         draw.line((120, 200, 280, 200), fill=(20, 20, 20, 255), width=5)
-
-        cleaned, key_color = _remove_flat_background(source, (0, 255, 0))
-
-        self.assertEqual(key_color, (0, 255, 0))
-        self.assertEqual(cleaned.getpixel((50, 50))[3], 0)
-        self.assertEqual(cleaned.getpixel((200, 130))[3], 0)
-        self.assertGreater(cleaned.getpixel((200, 200))[3], 0)
-        self.assertGreater(cleaned.getpixel((80, 200))[3], 0)
-        pixels = np.asarray(cleaned, dtype=np.int16)
-        residual = (
-            pixels[..., 3] > 16
-        ) & (
-            np.sqrt(np.sum((pixels[..., :3] - np.asarray([0, 255, 0])) ** 2, axis=-1))
-            <= 26
-        )
-        self.assertEqual(int(np.count_nonzero(residual)), 0)
-        prepared = _prepare_image(
-            source,
-            {"width": 400, "height": 400},
-            expected_background=(0, 255, 0),
-        )
+        cutout = Image.new("RGBA", source.size, (0, 0, 0, 0))
+        cutout_draw = ImageDraw.Draw(cutout)
+        cutout_draw.ellipse((80, 80, 319, 319), outline=(20, 20, 20, 255), width=10)
+        cutout_draw.line((120, 200, 280, 200), fill=(20, 20, 20, 255), width=5)
+        with patch(
+            "decoration_generator._remove_background_with_model",
+            return_value=cutout,
+        ) as remove_mock:
+            prepared = _prepare_image(
+                source,
+                {"width": 400, "height": 400},
+            )
+        remove_mock.assert_called_once()
         self.assertIsNotNone(prepared)
+        self.assertLess(prepared.getpixel((50, 50))[3], 64)
 
     def test_clean_transparent_cutout_bypasses_rembg(self):
         source = Image.new("RGBA", (400, 400), (0, 0, 0, 0))
@@ -367,19 +491,94 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertIsNotNone(prepared)
         self.assertEqual(prepared.getpixel((2, 2))[3], 0)
 
+    def test_decoration_background_uses_birefnet_lite_by_default(self):
+        source = Image.new("RGB", (32, 32), (120, 80, 60))
+        result = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+        with patch.dict("os.environ", {
+            "DECORATION_REMBG_MODEL": "",
+            "DECORATION_ALPHA_MATTING": "off",
+        }, clear=False), patch(
+            "decoration_generator._REMBG_SESSION",
+            None,
+        ), patch(
+            "decoration_generator._REMBG_MODEL",
+            "",
+        ), patch("rembg.new_session", return_value=object()) as new_session, patch(
+            "rembg.remove",
+            return_value=result,
+        ) as remove:
+            output = _remove_background_with_model(source)
+        new_session.assert_called_once_with("birefnet-general-lite")
+        self.assertFalse(remove.call_args.kwargs["alpha_matting"])
+        self.assertTrue(remove.call_args.kwargs["post_process_mask"])
+        self.assertEqual(output.mode, "RGBA")
+
+    def test_decoration_adaptive_mode_skips_matting_for_soft_mask(self):
+        source = Image.new("RGB", (32, 32), (120, 80, 60))
+        binary = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+        ImageDraw.Draw(binary).ellipse((8, 8, 23, 23), fill=(120, 80, 60, 255))
+        soft = _soften_alpha_edges(binary)
+        with patch.dict("os.environ", {
+            "DECORATION_REMBG_MODEL": "",
+            "DECORATION_ALPHA_MATTING": "auto",
+        }, clear=False), patch(
+            "decoration_generator._REMBG_SESSION",
+            None,
+        ), patch(
+            "decoration_generator._REMBG_MODEL",
+            "",
+        ), patch("rembg.new_session", return_value=object()), patch(
+            "rembg.remove",
+            return_value=soft,
+        ) as remove:
+            _remove_background_with_model(source)
+        self.assertEqual(remove.call_count, 1)
+        self.assertFalse(remove.call_args.kwargs["alpha_matting"])
+        self.assertFalse(remove.call_args.kwargs["post_process_mask"])
+
     def test_long_thin_object_is_not_rejected_by_minimum_short_edge(self):
         source = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
         draw = ImageDraw.Draw(source)
-        draw.rectangle((0, 0, 511, 511), fill=(0, 255, 0, 255))
         draw.rectangle((246, 45, 265, 466), fill=(35, 45, 38, 255))
         prepared = _prepare_image(
             source,
             {"width": 120, "height": 480},
-            expected_background=(0, 255, 0),
         )
         self.assertIsNotNone(prepared)
         self.assertGreaterEqual(max(prepared.size), 96)
         self.assertGreater(prepared.getpixel((prepared.width // 2, prepared.height // 2))[3], 0)
+
+    def test_cutout_failure_records_the_exact_rejection_rule(self):
+        source = Image.new("RGBA", (400, 400), (220, 220, 220, 255))
+        diagnostics = {}
+        with patch(
+            "decoration_generator._remove_background_with_model",
+            return_value=source,
+        ):
+            prepared = _prepare_image(
+                source,
+                {"width": 400, "height": 400},
+                diagnostics=diagnostics,
+            )
+        self.assertIsNone(prepared)
+        self.assertEqual(diagnostics["cutoutStrategy"], "rembg")
+        self.assertEqual(
+            diagnostics["reason"],
+            "背景移除后仍有超过 90% 画布不透明",
+        )
+
+    def test_softened_alpha_contains_antialiased_boundary_values(self):
+        source = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+        ImageDraw.Draw(source).ellipse(
+            (30, 30, 169, 169),
+            fill=(80, 70, 60, 255),
+        )
+        softened = _soften_alpha_edges(source)
+        values = {
+            value
+            for _, value in softened.getchannel("A").getcolors(maxcolors=100000)
+        }
+        self.assertTrue(any(0 < value < 255 for value in values))
 
     def test_opaque_background_is_not_accepted_as_a_cutout(self):
         opaque = Image.new("RGBA", (320, 320), (240, 230, 210, 255))

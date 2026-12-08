@@ -9,7 +9,13 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from layout_engine import load_font
-from title_font_selector import choose_title_font_group
+from text_box import fit_text_to_box
+from title_font_selector import (
+    TITLE_ROLES,
+    choose_body_font,
+    choose_title_font_group,
+    score_title_font,
+)
 
 
 def _pixel_bbox(bbox: list[float], canvas: dict[str, Any]) -> tuple[int, int, int, int]:
@@ -154,6 +160,15 @@ def _fit_reference_text(content: str, bbox: tuple[int, int, int, int],
     draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     explicit_lines = max(1, len(content.splitlines()))
     allowed_lines = max(explicit_lines, max(1, int(max_lines)))
+    if style.get("preserveReferenceFontSize", True):
+        font = load_font(reference_size, weight, family)
+        lines = _wrap_text(content, draw, font, width, reference_spacing)
+        return (
+            "\n".join(lines),
+            reference_size,
+            reference_line_height,
+            reference_spacing,
+        )
     best: tuple[str, int, int, float] | None = None
     low, high = 8, reference_size
     while low <= high:
@@ -212,18 +227,33 @@ def _select_title_font(content: str, bbox: tuple[int, int, int, int],
     evaluated = []
     best: tuple[str, str, int, int, float] | None = None
     best_score = -1.0
+    reference_size = max(
+        1,
+        int(style.get("referenceFontSize", style.get("fontSize", 40))),
+    )
     for index, font_id in enumerate(candidates):
         trial_style = {**style, "fontId": font_id}
         fitted = _fit_reference_text(
             content, bbox, trial_style, max_lines
         )
         effective_size = fitted[1]
-        score = effective_size + (len(candidates) - index) / 100
+        style_result = score_title_font(
+            font_id,
+            style,
+            product_name,
+        )
+        fit_ratio = min(1.0, effective_size / reference_size)
+        # Typography style determines the ranking. Effective size only breaks
+        # near-ties after the font can fit inside the title frame.
+        score = style_result["styleScore"] * 100 + fit_ratio
         evaluated.append({
             "fontId": font_id,
             "effectiveFontSize": effective_size,
             "lineCount": len(fitted[0].splitlines()),
             "score": round(score, 3),
+            "styleScore": style_result["styleScore"],
+            "fitRatio": round(fit_ratio, 6),
+            "matchedTraits": style_result["matchedTraits"],
         })
         if best is None or score > best_score:
             best = (font_id, *fitted)
@@ -276,6 +306,22 @@ def instantiate_template(template: dict[str, Any], content: dict[str, Any], *,
         for field in template.get("fields", [])
         if isinstance(field, dict) and field.get("key")
     }
+    reference_body_font = next(
+        (
+            str((layer.get("style") or {}).get("fontId", ""))
+            for layer in template.get("layers", [])
+            if layer.get("type") == "text"
+            and layer.get("role") not in TITLE_ROLES
+            and (layer.get("style") or {}).get("fontId")
+        ),
+        "",
+    )
+    body_font_decision = choose_body_font(
+        template.get("style") or {},
+        product_name,
+        reference_body_font,
+    )
+    body_font = str(body_font_decision["fontId"])
     for layer in template.get("layers", []):
         x, y, width, height = _pixel_bbox(layer["bbox"], canvas)
         element = {
@@ -292,14 +338,17 @@ def instantiate_template(template: dict[str, Any], content: dict[str, Any], *,
         }
         if layer["type"] == "text":
             style = deepcopy(layer.get("style") or {})
+            is_title = layer.get("role") in TITLE_ROLES
             raw_content = _content_value(
-                content, layer.get("bindTo"), layer.get("defaultText", "")
+                content, layer.get("bindTo"), ""
             )
+            if not raw_content.strip():
+                continue
             field = fields.get(str(layer.get("bindTo") or ""), {})
             max_lines = int(field.get("maxLines", 3))
             font_selection = None
             if (
-                layer.get("role") in {"title", "heroTitle"}
+                is_title
                 and str(style.get("fontSelection", "")) != "manual"
             ):
                 (
@@ -316,16 +365,22 @@ def instantiate_template(template: dict[str, Any], content: dict[str, Any], *,
                     max_lines,
                     product_name,
                 )
+                font_scope = "title"
             else:
-                chosen_font = str(style.get("fontId", "sans"))
+                chosen_font = (
+                    str(style.get("fontId", body_font))
+                    if is_title
+                    else body_font
+                )
                 fitted_content, fitted_size, fitted_line_height, fitted_spacing = (
                     _fit_reference_text(
                         raw_content,
                         (x, y, width, height),
-                        style,
+                        {**style, "fontId": chosen_font},
                         max_lines,
                     )
                 )
+                font_scope = "title" if is_title else "body"
             element.update({
                 "content": fitted_content,
                 "fontSize": fitted_size,
@@ -333,13 +388,18 @@ def instantiate_template(template: dict[str, Any], content: dict[str, Any], *,
                     style.get("referenceFontSize", style.get("fontSize", 40))
                 ),
                 "fontSizeSource": style.get("fontSizeSource", "template"),
+                "preserveReferenceFontSize": bool(
+                    style.get("preserveReferenceFontSize", True)
+                ),
                 "fontWeight": int(style.get("fontWeight", 400)),
                 "fontFamily": chosen_font,
                 "color": style.get("color", "#222222"),
                 "textAlign": style.get("textAlign", "left"),
+                "writingMode": style.get("writingMode", "horizontal"),
                 "verticalAlign": style.get("verticalAlign", "top"),
                 "lineHeight": fitted_line_height,
                 "letterSpacing": fitted_spacing,
+                "fontScope": font_scope,
             })
             if font_selection is not None:
                 element["fontSelection"] = font_selection
@@ -381,6 +441,10 @@ def instantiate_template(template: dict[str, Any], content: dict[str, Any], *,
             continue
         elements.append(element)
 
+    for element in elements:
+        if element.get("type") == "text":
+            fit_text_to_box(element)
+
     return {
         "id": document_id,
         "name": str(template.get("name", "模板海报")),
@@ -388,6 +452,10 @@ def instantiate_template(template: dict[str, Any], content: dict[str, Any], *,
         "templateId": str(template.get("templateId", "template_001")),
         "backgroundProvider": "template-instantiator",
         "palette": deepcopy(template.get("style", {}).get("palette", [])),
+        "typography": {
+            "bodyFont": body_font_decision,
+            "rule": "除标题外所有文字使用同一正文字体",
+        },
         "canvas": canvas,
         "elements": elements,
     }

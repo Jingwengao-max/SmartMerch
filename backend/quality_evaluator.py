@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from text_box import text_box_report
+
 
 def _rect(element: dict[str, Any]) -> tuple[float, float, float, float]:
     x, y = float(element["x"]), float(element["y"])
@@ -45,16 +47,21 @@ def evaluate_document(document: dict[str, Any]) -> dict[str, Any]:
             suggestions.append("商品与文字存在遮挡，可移动文字或缩小商品。")
 
     readability = 100.0
+    text_overflow = False
     for text in texts:
         size = float(text.get("fontSize", 32))
         if size < 28:
             readability -= 10
-        content = str(text.get("content", ""))
-        estimated_width = len(content) * size
-        if estimated_width > float(text.get("width", width)) * 1.15:
-            readability -= 15
+        report = text_box_report(text)
+        if not report["fits"]:
+            readability -= 35
+            text_overflow = True
     if readability < 95:
-        suggestions.append("部分文字可能过小或超出文本框。")
+        suggestions.append(
+            "部分文字未完整落在自己的 JSON 文本框内。"
+            if text_overflow
+            else "部分文字字号过小，建议提高可读性。"
+        )
 
     balance = 100.0
     if product:

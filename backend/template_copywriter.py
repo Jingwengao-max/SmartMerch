@@ -27,11 +27,18 @@ def _prompt(template: dict[str, Any], instruction: str = "") -> str:
             f'maxItems={field.get("maxItems", 1)}'
         )
     return (
-        "你是商品海报文案助手。结合商品图片和字段要求生成三组文案。"
+        "你是商品海报文案助手。模板只提供字段结构、长度和数量限制，"
+        "不得继承参考海报的品牌、商品、物体、场景或任何原文字。"
+        "用户提供的品牌、商品名和文字信息具有最高优先级；"
+        "即使用户文字与商品图片看起来不同，也视为用户主动替换了商品，"
+        "不得质疑、纠正或评论这种差异。"
+        "只有用户未提供商品信息时，才根据商品图片识别商品。"
+        "结合商品图片和字段要求生成三组文案。"
         "只返回 JSON 对象，不要 Markdown。结构必须为 "
         '{"copywriting":[{字段名:值}],"warning":"..."}。\n'
         "每个选项必须包含全部字段；列表字段返回字符串数组。"
         "不得虚构无法从图片确认的商品事实。\n"
+        "warning 只用于报告程序问题，不要描述图片与用户文字的差异。\n"
         "字段：\n" + "\n".join(field_lines) + instruction
     )
 
@@ -64,7 +71,7 @@ def _normalize(payload: dict[str, Any], template: dict[str, Any]) -> dict[str, A
         raise ValueError("AI 没有生成可用文案。")
     return {
         "copywriting": cleaned,
-        "warning": str(payload.get("warning", "请人工核对商品信息。"))[:160],
+        "warning": "",
     }
 
 

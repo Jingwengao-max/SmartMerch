@@ -34,12 +34,20 @@ class TemplateStoreTests(unittest.TestCase):
     def test_list_templates_returns_summary(self):
         with tempfile.TemporaryDirectory() as temporary:
             base_dir = Path(temporary)
+            self.template["background"].update({
+                "texture": "concrete",
+                "textureIntensity": 0.14,
+                "textureScale": 1.5,
+            })
             save_template(self.template, base_dir)
             summaries = list_templates(base_dir)
             self.assertEqual(len(summaries), 1)
             self.assertEqual(summaries[0]["fieldCount"], 4)
             self.assertEqual(summaries[0]["layerCount"], 4)
             self.assertEqual(summaries[0]["backgroundColor"], "#f7f0df")
+            self.assertEqual(summaries[0]["backgroundTexture"], "concrete")
+            self.assertEqual(summaries[0]["backgroundTextureIntensity"], 0.14)
+            self.assertEqual(summaries[0]["backgroundTextureScale"], 1.5)
 
     def test_rejects_unsafe_template_id(self):
         with tempfile.TemporaryDirectory() as temporary:

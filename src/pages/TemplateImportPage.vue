@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { FONT_GROUPS } from '@/data/fonts'
 import {
   analyzeReferencePoster,
@@ -8,19 +9,38 @@ import {
   fetchPosterTemplate,
   listPosterTemplates,
   savePosterTemplate,
+  updatePosterTemplate,
   type PosterAnalysis,
   type PosterObservation,
   type PosterTemplate,
   type PosterTemplateSummary,
 } from '@/services/posterApi'
+import {
+  BACKGROUND_TEXTURES,
+  backgroundTextureStyle,
+} from '@/utils/backgroundTexture'
 
 type ResizeDirection = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
-type TextStyleKey = 'fontId' | 'fontSize' | 'fontWeight' | 'color' | 'textAlign'
+type TextStyleKey = 'fontId' | 'fontSize' | 'fontWeight' | 'color' | 'textAlign' | 'writingMode'
 
 const STORAGE_KEY = 'smartmerch:poster-analysis'
 const roleOptions = [
-  'title', 'productName', 'subtitle', 'sellingPoint', 'price', 'slogan',
-  'footer', 'badge', 'product', 'logo', 'decoration', 'unknown',
+  { value: 'title', label: '主标题' },
+  { value: 'productName', label: '商品名' },
+  { value: 'subtitle', label: '副标题' },
+  { value: 'sellingPoint', label: '卖点' },
+  { value: 'price', label: '价格' },
+  { value: 'slogan', label: '品牌口号' },
+  { value: 'footer', label: '底部说明' },
+  { value: 'badge', label: '徽章' },
+  { value: 'product', label: '商品主体' },
+  { value: 'logo', label: 'Logo' },
+  { value: 'decoration', label: '装饰物' },
+  { value: 'colorBlock', label: '色块' },
+  { value: 'environmentBackground', label: '环境背景' },
+  { value: 'geometricPattern', label: '几何图案' },
+  { value: 'productSupport', label: '支撑/展示商品的物体' },
+  { value: 'unknown', label: '未确定' },
 ]
 const resizeDirections: ResizeDirection[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 const handleClasses: Record<ResizeDirection, string> = {
@@ -40,6 +60,8 @@ const analysis = ref<PosterAnalysis | null>(null)
 const template = ref<PosterTemplate | null>(null)
 const savedTemplates = ref<PosterTemplateSummary[]>([])
 const templateName = ref('我的参考海报模板')
+const renamingTemplateId = ref('')
+const renameDraft = ref('')
 const selectedId = ref<string | null>(null)
 const draggingLayerId = ref<string | null>(null)
 const dragOverLayerId = ref<string | null>(null)
@@ -48,6 +70,7 @@ const analyzing = ref(false)
 const compiling = ref(false)
 const error = ref('')
 const savedMessage = ref('')
+const router = useRouter()
 
 const previewUrl = computed(() => analysis.value?.sourceUrl
   ? assetUrl(analysis.value.sourceUrl)
@@ -65,10 +88,29 @@ const backgroundColor = computed(() => {
     : []
   return String(analysis.value?.background?.color || palette[0] || '#f5f5f5')
 })
+const backgroundTexture = computed(() => String(
+  analysis.value?.background?.texture || 'none',
+))
+const backgroundTextureIntensity = computed(() => Number(
+  analysis.value?.background?.textureIntensity ?? 0.12,
+))
+const backgroundTextureScale = computed(() => Number(
+  analysis.value?.background?.textureScale ?? 1,
+))
+const backgroundPreviewStyle = computed(() => backgroundTextureStyle(
+  backgroundColor.value,
+  backgroundTexture.value,
+  backgroundTextureIntensity.value,
+  backgroundTextureScale.value,
+))
 
 function replaceLocalPreview(url: string) {
   if (localPreview.value.startsWith('blob:')) URL.revokeObjectURL(localPreview.value)
   localPreview.value = url
+}
+
+function roleLabel(value: string | undefined) {
+  return roleOptions.find((item) => item.value === value)?.label || value || '未确定'
 }
 
 function normalizeObservations() {
@@ -76,6 +118,7 @@ function normalizeObservations() {
   analysis.value.observations.forEach((observation, index) => {
     observation.zIndex = Number(observation.zIndex || index + 1)
     observation.opacity = Number(observation.opacity ?? 1)
+    observation.rotation = Number(observation.rotation || 0)
     observation.style = observation.style || {}
   })
   const palette = Array.isArray(analysis.value.style?.palette)
@@ -85,6 +128,15 @@ function normalizeObservations() {
     ...(analysis.value.background || {}),
     mode: 'solid',
     color: String(analysis.value.background?.color || palette[0] || '#f5f5f5'),
+    texture: String(analysis.value.background?.texture || 'none'),
+    textureIntensity: Math.max(
+      0,
+      Math.min(0.45, Number(analysis.value.background?.textureIntensity ?? 0.12)),
+    ),
+    textureScale: Math.max(
+      0.5,
+      Math.min(4, Number(analysis.value.background?.textureScale ?? 1)),
+    ),
   }
 }
 
@@ -94,6 +146,31 @@ function updateBackgroundColor(color: string) {
     ...(analysis.value.background || {}),
     mode: 'solid',
     color,
+  }
+  saveAnalysis()
+}
+
+function updateBackgroundTexture(texture: string) {
+  if (!analysis.value) return
+  analysis.value.background = {
+    ...(analysis.value.background || {}),
+    texture,
+  }
+  saveAnalysis()
+}
+
+function updateBackgroundTextureNumber(
+  key: 'textureIntensity' | 'textureScale',
+  value: string,
+) {
+  if (!analysis.value) return
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return
+  analysis.value.background = {
+    ...(analysis.value.background || {}),
+    [key]: key === 'textureIntensity'
+      ? Math.max(0, Math.min(0.45, parsed))
+      : Math.max(0.5, Math.min(4, parsed)),
   }
   saveAnalysis()
 }
@@ -150,6 +227,36 @@ async function openSavedTemplate(templateId: string) {
   }
 }
 
+function editSavedTemplate(templateId: string) {
+  void router.push(`/template-editor/${encodeURIComponent(templateId)}`)
+}
+
+function beginRename(item: PosterTemplateSummary) {
+  renamingTemplateId.value = item.templateId
+  renameDraft.value = item.name
+}
+
+async function confirmRename(item: PosterTemplateSummary) {
+  const name = renameDraft.value.trim()
+  if (!name || renamingTemplateId.value !== item.templateId) return
+  error.value = ''
+  try {
+    const full = await fetchPosterTemplate(item.templateId)
+    full.name = name
+    const saved = await updatePosterTemplate(item.templateId, full)
+    item.name = saved.name
+    if (template.value?.templateId === saved.templateId) {
+      template.value.name = saved.name
+    }
+    renamingTemplateId.value = ''
+    renameDraft.value = ''
+    savedMessage.value = `模板已重命名为：${saved.name}`
+    await loadTemplateLibrary()
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '模板重命名失败'
+  }
+}
+
 function chooseFile(event: Event) {
   const selectedFile = (event.target as HTMLInputElement).files?.[0]
   if (!selectedFile) return
@@ -173,6 +280,7 @@ async function analyze() {
     analysis.value = result
     normalizeObservations()
     selectedId.value = result.observations[0]?.id ?? null
+    templateName.value = `${String(result.style?.category || '参考海报')}模板`
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '参考海报解析失败'
   } finally {
@@ -187,8 +295,18 @@ function updateRole(id: string, role: string) {
     if (role === 'decoration' && !target.importance) {
       target.importance = 'secondary'
     }
+    if (role === 'colorBlock' && !target.style?.fill) {
+      target.style = { ...(target.style || {}), fill: backgroundColor.value }
+    }
     saveAnalysis()
   }
+}
+
+function updateColorBlockFill(id: string, color: string) {
+  updateObservation(id, (item) => {
+    item.fill = color
+    item.style = { ...(item.style || {}), fill: color }
+  })
 }
 
 function updateImportance(id: string, importance: 'primary' | 'secondary') {
@@ -248,12 +366,20 @@ function addObservation(type: 'text' | 'image') {
   saveAnalysis()
 }
 
-function deleteSelected() {
-  if (!analysis.value || !selectedId.value) return
+function deleteObservation(id: string) {
+  if (!analysis.value) return
+  const target = analysis.value.observations.find((item) => item.id === id)
+  if (!target) return
+  const label = roleOptions.find((item) => item.value === target.roleCandidate)?.label
+    || target.roleCandidate
+    || target.id
+  if (!window.confirm(`确定删除「${label}」图层吗？`)) return
   analysis.value.observations = analysis.value.observations.filter(
-    (item) => item.id !== selectedId.value,
+    (item) => item.id !== id,
   )
-  selectedId.value = orderedObservations.value[0]?.id ?? null
+  if (selectedId.value === id) {
+    selectedId.value = orderedObservations.value[0]?.id ?? null
+  }
   template.value = null
   saveAnalysis()
 }
@@ -292,9 +418,12 @@ function updateNumber(id: string, key: 'zIndex' | 'opacity' | 'rotation',
                       value: string) {
   updateObservation(id, (item) => {
     const parsed = Number(value)
+    if (!Number.isFinite(parsed)) return
     if (key === 'zIndex') item.zIndex = Math.round(parsed)
     if (key === 'opacity') item.opacity = Math.max(0, Math.min(1, parsed))
-    if (key === 'rotation') item.rotation = parsed
+    if (key === 'rotation') {
+      item.rotation = ((parsed + 180) % 360 + 360) % 360 - 180
+    }
   })
 }
 
@@ -333,6 +462,8 @@ function selectObservation(id: string) {
 
 function startMove(event: PointerEvent, observation: PosterObservation) {
   if (event.button !== 0 || !posterRef.value) return
+  if ((event.target as HTMLElement).dataset.resize
+      || (event.target as HTMLElement).dataset.rotate) return
   event.preventDefault()
   event.stopPropagation()
   selectedId.value = observation.id
@@ -369,27 +500,68 @@ function startResize(event: PointerEvent, observation: PosterObservation,
   const startX = event.clientX
   const startY = event.clientY
   const origin = [...observation.bbox]
-  let left = origin[0]
-  let top = origin[1]
-  let right = origin[0] + origin[2]
-  let bottom = origin[1] + origin[3]
+  const rotation = Number(observation.rotation || 0) * Math.PI / 180
+  const cosine = Math.cos(rotation)
+  const sine = Math.sin(rotation)
+  const originCenterX = origin[0] + origin[2] / 2
+  const originCenterY = origin[1] + origin[3] / 2
   const move = (next: PointerEvent) => {
-    const dx = (next.clientX - startX) / bounds.width
-    const dy = (next.clientY - startY) / bounds.height
-    let nextLeft = left
-    let nextTop = top
-    let nextRight = right
-    let nextBottom = bottom
-    if (direction.includes('w')) nextLeft = Math.max(0, Math.min(right - 0.02, origin[0] + dx))
-    if (direction.includes('e')) nextRight = Math.min(1, Math.max(left + 0.02, origin[0] + origin[2] + dx))
-    if (direction.includes('n')) nextTop = Math.max(0, Math.min(bottom - 0.02, origin[1] + dy))
-    if (direction.includes('s')) nextBottom = Math.min(1, Math.max(top + 0.02, origin[1] + origin[3] + dy))
+    const dx = next.clientX - startX
+    const dy = next.clientY - startY
+    const localX = (dx * cosine + dy * sine) / bounds.width
+    const localY = (-dx * sine + dy * cosine) / bounds.height
+    const leftDelta = direction.includes('w') ? localX : 0
+    const rightDelta = direction.includes('e') ? localX : 0
+    const topDelta = direction.includes('n') ? localY : 0
+    const bottomDelta = direction.includes('s') ? localY : 0
+    const width = Math.max(0.02, Math.min(1, origin[2] + rightDelta - leftDelta))
+    const height = Math.max(0.02, Math.min(1, origin[3] + bottomDelta - topDelta))
+    const centerLocalX = (leftDelta + rightDelta) / 2
+    const centerLocalY = (topDelta + bottomDelta) / 2
+    const centerX = originCenterX + centerLocalX * cosine - centerLocalY * sine
+    const centerY = originCenterY + centerLocalX * sine + centerLocalY * cosine
     observation.bbox = [
-      nextLeft,
-      nextTop,
-      nextRight - nextLeft,
-      nextBottom - nextTop,
+      Math.max(0, Math.min(1 - width, centerX - width / 2)),
+      Math.max(0, Math.min(1 - height, centerY - height / 2)),
+      width,
+      height,
     ]
+  }
+  const end = () => {
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', end)
+    saveAnalysis()
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', end)
+}
+
+function startRotate(event: PointerEvent, observation: PosterObservation) {
+  if (!posterRef.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  selectedId.value = observation.id
+  const bounds = posterRef.value.getBoundingClientRect()
+  const centerX = bounds.left + (
+    observation.bbox[0] + observation.bbox[2] / 2
+  ) * bounds.width
+  const centerY = bounds.top + (
+    observation.bbox[1] + observation.bbox[3] / 2
+  ) * bounds.height
+  const startAngle = Math.atan2(
+    event.clientY - centerY,
+    event.clientX - centerX,
+  ) * 180 / Math.PI
+  const initialRotation = Number(observation.rotation || 0)
+  const move = (next: PointerEvent) => {
+    const angle = Math.atan2(
+      next.clientY - centerY,
+      next.clientX - centerX,
+    ) * 180 / Math.PI
+    let rotation = initialRotation + angle - startAngle
+    if (next.shiftKey) rotation = Math.round(rotation / 15) * 15
+    rotation = ((rotation + 180) % 360 + 360) % 360 - 180
+    observation.rotation = Math.round(rotation * 10) / 10
   }
   const end = () => {
     window.removeEventListener('pointermove', move)
@@ -488,8 +660,12 @@ onBeforeUnmount(() => {
           <p class="font-mono text-[10px] tracking-[0.16em] text-ink-faint">BACKGROUND</p>
           <h2 class="mt-1 font-display text-xl">模板背景</h2>
           <p class="mt-1 text-xs text-ink-faint">
-            生成作品不再使用参考海报原图，只复用这张纯色背景。
+            生成作品使用同色背景，并可叠加克制的纹理质感。
           </p>
+          <div
+            class="mt-3 h-20 border border-warm-300"
+            :style="backgroundPreviewStyle"
+          ></div>
           <div class="mt-3 flex items-center gap-2">
             <input
               class="h-10 w-14 cursor-pointer"
@@ -500,6 +676,47 @@ onBeforeUnmount(() => {
             <span class="font-mono text-xs text-ink-soft">{{ backgroundColor }}</span>
             <button class="btn-rect ml-auto px-3 py-1 text-xs" @click="pickBackgroundColor">吸色</button>
           </div>
+          <div class="mt-4 grid grid-cols-3 gap-2">
+            <button
+              v-for="texture in BACKGROUND_TEXTURES"
+              :key="texture.id"
+              type="button"
+              class="border p-2 text-left text-[10px]"
+              :class="backgroundTexture === texture.id ? 'border-ink bg-warm-100' : 'border-warm-300'"
+              :title="texture.description"
+              @click="updateBackgroundTexture(texture.id)"
+            >
+              <span
+                class="mb-1 block h-8 w-full border border-black/5"
+                :style="backgroundTextureStyle(backgroundColor, texture.id, backgroundTextureIntensity, backgroundTextureScale)"
+              ></span>
+              {{ texture.label }}
+            </button>
+          </div>
+          <label class="mt-3 block text-xs text-ink-soft">
+            纹理强度 {{ Math.round(backgroundTextureIntensity * 100) }}%
+            <input
+              class="mt-2 w-full"
+              type="range"
+              min="0"
+              max="0.45"
+              step="0.01"
+              :value="backgroundTextureIntensity"
+              @input="updateBackgroundTextureNumber('textureIntensity', ($event.target as HTMLInputElement).value)"
+            />
+          </label>
+          <label class="mt-2 block text-xs text-ink-soft">
+            纹理尺度 {{ backgroundTextureScale.toFixed(1) }}×
+            <input
+              class="mt-2 w-full"
+              type="range"
+              min="0.5"
+              max="4"
+              step="0.1"
+              :value="backgroundTextureScale"
+              @input="updateBackgroundTextureNumber('textureScale', ($event.target as HTMLInputElement).value)"
+            />
+          </label>
         </section>
 
         <section v-if="analysis" class="border border-warm-300 bg-paper p-4">
@@ -517,25 +734,35 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div class="mt-3 max-h-[420px] space-y-1 overflow-auto">
-            <button
+            <div
               v-for="observation in orderedObservations"
               :key="observation.id"
               draggable="true"
+              role="button"
+              tabindex="0"
               class="flex w-full cursor-grab items-center gap-2 border px-2 py-2 text-left text-xs active:cursor-grabbing"
               :class="[
                 selectedId === observation.id ? 'border-ink bg-warm-100' : 'border-warm-300',
                 dragOverLayerId === observation.id ? 'border-t-2 border-t-sage' : '',
               ]"
               @click="selectObservation(observation.id)"
+              @keydown.enter="selectObservation(observation.id)"
               @dragstart="startLayerDrag($event, observation.id)"
               @dragover.prevent="dragOverLayerId = observation.id"
               @drop="dropLayer($event, observation.id)"
               @dragend="draggingLayerId = null; dragOverLayerId = null"
             >
               <span class="text-ink-faint">⋮⋮</span>
-              <span class="min-w-0 flex-1 truncate">{{ observation.roleCandidate }}</span>
+              <span class="min-w-0 flex-1 truncate">{{ roleLabel(observation.roleCandidate) }}</span>
               <span class="font-mono text-[9px] text-ink-faint">z{{ observation.zIndex }}</span>
-            </button>
+              <button
+                type="button"
+                class="shrink-0 border border-red-200 px-2 py-1 text-[10px] text-red-700 hover:border-red-500 hover:bg-red-50"
+                :aria-label="`删除${roleLabel(observation.roleCandidate)}图层`"
+                @click.stop="deleteObservation(observation.id)"
+                @pointerdown.stop
+              >删除</button>
+            </div>
           </div>
           <label class="mt-4 block text-xs text-ink-soft">
             模板名称
@@ -553,17 +780,43 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!savedTemplates.length" class="mt-3 text-xs text-ink-faint">还没有保存模板</p>
           <div v-else class="mt-3 max-h-[300px] space-y-2 overflow-auto">
-            <button
+            <div
               v-for="item in savedTemplates"
               :key="item.templateId"
-              class="w-full border border-warm-300 p-2 text-left transition-colors hover:border-ink"
-              @click="openSavedTemplate(item.templateId)"
+              class="border border-warm-300 p-2 transition-colors hover:border-ink"
             >
-              <span class="block truncate text-sm">{{ item.name }}</span>
+              <template v-if="renamingTemplateId === item.templateId">
+                <input
+                  v-model="renameDraft"
+                  class="field-input"
+                  maxlength="40"
+                  autofocus
+                  @keydown.enter.prevent="confirmRename(item)"
+                  @keydown.escape="renamingTemplateId = ''"
+                />
+                <div class="mt-2 flex gap-2">
+                  <button class="btn-rect px-2 py-1 text-[10px]" @click="confirmRename(item)">确定</button>
+                  <button class="px-2 py-1 text-[10px] text-ink-faint" @click="renamingTemplateId = ''">取消</button>
+                </div>
+              </template>
+              <template v-else>
+                <button
+                  class="block w-full truncate text-left text-sm"
+                  @click="openSavedTemplate(item.templateId)"
+                >{{ item.name }}</button>
+                <div class="mt-2 flex flex-wrap gap-2">
+                  <button class="btn-rect px-2 py-1 text-[10px]" @click="editSavedTemplate(item.templateId)">打开编辑</button>
+                  <button class="px-2 py-1 text-[10px] text-sage" @click="beginRename(item)">重命名</button>
+                  <RouterLink
+                    :to="{ path: '/studio', query: { template: item.templateId } }"
+                    class="px-2 py-1 text-[10px] text-ink-soft"
+                  >用于生成</RouterLink>
+                </div>
+              </template>
               <span class="mt-1 block text-[10px] text-ink-faint">
                 {{ item.layerCount }} 图层 · {{ item.fieldCount }} 字段
               </span>
-            </button>
+            </div>
             <RouterLink
               v-if="template && savedTemplates.length"
               :to="{ path: '/studio', query: { template: template.templateId } }"
@@ -593,22 +846,32 @@ onBeforeUnmount(() => {
                 top: `${observation.bbox[1] * 100}%`,
                 width: `${observation.bbox[2] * 100}%`,
                 height: `${observation.bbox[3] * 100}%`,
+                transform: `rotate(${observation.rotation || 0}deg)`,
+                transformOrigin: 'center',
               }"
               @pointerdown="startMove($event, observation)"
             >
               <span class="pointer-events-none absolute left-0 top-0 max-w-full truncate bg-ink px-1 py-0.5 text-[9px] text-paper">
-                {{ observation.roleCandidate }} · 识别置信度 {{ Math.round((observation.confidence || 0) * 100) }}%
+                {{ roleLabel(observation.roleCandidate) }} · 识别置信度 {{ Math.round((observation.confidence || 0) * 100) }}%
               </span>
-              <button
-                v-for="direction in resizeDirections"
-                v-if="selectedId === observation.id"
-                :key="direction"
-                data-resize="true"
-                class="absolute h-3 w-3 rounded-full border border-ink bg-white"
-                :class="handleClasses[direction]"
-                :aria-label="`调整 ${direction}`"
-                @pointerdown.stop="startResize($event, observation, direction)"
-              ></button>
+              <template v-if="selectedId === observation.id">
+                <button
+                  v-for="direction in resizeDirections"
+                  :key="direction"
+                  data-resize="true"
+                  class="absolute h-3 w-3 rounded-full border border-ink bg-white"
+                  :class="handleClasses[direction]"
+                  :aria-label="`调整 ${direction}`"
+                  @pointerdown.stop="startResize($event, observation, direction)"
+                ></button>
+                <span class="pointer-events-none absolute left-1/2 top-0 h-5 w-px -translate-x-1/2 -translate-y-full bg-ink"></span>
+                <button
+                  data-rotate="true"
+                  class="absolute left-1/2 top-0 flex h-4 w-4 -translate-x-1/2 -translate-y-[calc(100%+1.25rem)] items-center justify-center rounded-full border border-ink bg-white text-[10px] cursor-grab active:cursor-grabbing"
+                  aria-label="旋转框，按住 Shift 以 15 度吸附"
+                  @pointerdown.stop="startRotate($event, observation)"
+                >↻</button>
+              </template>
             </div>
           </div>
         </div>
@@ -637,8 +900,18 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <p class="mt-3 text-xs text-ink-faint">
-            模板已经保存到后端模板库；后续商品生成页可以直接读取。
+            模板已经保存到后端模板库；可继续打开编辑、重命名或直接用于商品生成。
           </p>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <button
+              class="btn-rect px-3 py-1.5 text-xs"
+              @click="editSavedTemplate(template.templateId)"
+            >打开编辑此模板</button>
+            <RouterLink
+              :to="{ path: '/studio', query: { template: template.templateId } }"
+              class="btn-cta px-3 py-1.5 text-xs"
+            >用于生成</RouterLink>
+          </div>
         </div>
       </section>
 
@@ -647,9 +920,8 @@ onBeforeUnmount(() => {
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
               <p class="font-mono text-[10px] tracking-[0.16em] text-ink-faint">SELECTED LAYER</p>
-              <h2 class="mt-1 truncate font-display text-xl">{{ selected.id }}</h2>
+              <h2 class="mt-1 truncate font-display text-xl">{{ roleLabel(selected.roleCandidate) }}</h2>
             </div>
-            <button class="shrink-0 text-xs text-red-700" @click="deleteSelected">删除框</button>
           </div>
           <div class="mt-4 space-y-3">
             <label class="block text-xs text-ink-soft">
@@ -663,8 +935,17 @@ onBeforeUnmount(() => {
             <label class="block text-xs text-ink-soft">
               语义角色
               <select class="field-input mt-1" :value="selected.roleCandidate" @change="updateRole(selected.id, ($event.target as HTMLSelectElement).value)">
-                <option v-for="role in roleOptions" :key="role" :value="role">{{ role }}</option>
+                <option v-for="role in roleOptions" :key="role.value" :value="role.value">{{ role.label }}</option>
               </select>
+            </label>
+            <label v-if="selected.roleCandidate === 'colorBlock'" class="block text-xs text-ink-soft">
+              色块颜色
+              <input
+                class="mt-1 h-9 w-full"
+                type="color"
+                :value="String(selected.style?.fill || selected.fill || backgroundColor)"
+                @change="updateColorBlockFill(selected.id, ($event.target as HTMLInputElement).value)"
+              />
             </label>
             <label v-if="selected.roleCandidate === 'decoration'" class="block text-xs text-ink-soft">
               装饰主次
@@ -766,6 +1047,13 @@ onBeforeUnmount(() => {
                     </select>
                   </label>
                 </div>
+                <label class="mt-2 block text-xs text-ink-soft">
+                  文字方向
+                  <select class="field-input mt-1" :value="String(selected.style?.writingMode || 'horizontal')" @change="updateStyle(selected.id, 'writingMode', ($event.target as HTMLSelectElement).value)">
+                    <option value="horizontal">横排</option>
+                    <option value="vertical">中文竖排</option>
+                  </select>
+                </label>
               </div>
             </template>
 
