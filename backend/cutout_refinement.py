@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageChops, ImageFilter
@@ -85,3 +86,21 @@ def refine_cutout_with_masks(
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
     return soften_alpha_edges(result, 0.25)
+
+
+def save_cutout_variants(
+    image: Image.Image,
+    full_size_target: Path,
+    cropped_target: Path,
+) -> Image.Image:
+    """Save one full-size editor image and one tightly cropped generation image."""
+    rgba = image.convert("RGBA")
+    bounds = rgba.getchannel("A").getbbox()
+    if not bounds:
+        raise ValueError("涂抹后没有保留任何可见主体。")
+    full_size_target.parent.mkdir(parents=True, exist_ok=True)
+    cropped_target.parent.mkdir(parents=True, exist_ok=True)
+    rgba.save(full_size_target)
+    cropped = rgba.crop(bounds)
+    cropped.save(cropped_target)
+    return cropped

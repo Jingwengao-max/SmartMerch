@@ -181,7 +181,12 @@ export function assetUrl(path: string | null | undefined): string {
 export async function cutoutProduct(file: File) {
   const body = new FormData()
   body.append('image', file)
-  return parseResponse<{ jobId: string; imageName: string; cutoutUrl: string }>(
+  return parseResponse<{
+    jobId: string
+    imageName: string
+    cutoutUrl: string
+    editorCutoutUrl?: string
+  }>(
     await fetch(`${API_BASE}/api/cutout`, { method: 'POST', body })
   )
 }
@@ -197,6 +202,7 @@ export async function refineCutout(input: {
   return parseResponse<{
     jobId: string
     cutoutUrl: string
+    editorCutoutUrl?: string
     productFeatures: Record<string, unknown>
     manual: boolean
   }>(

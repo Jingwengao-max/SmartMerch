@@ -78,6 +78,7 @@ const state = reactive({
   originalImage: '',
   imageName: '',
   cutoutUrl: '',
+  editorCutoutUrl: '',
   cutoutFile: null as File | null,
   cutoutManuallyRefined: false,
   jobId: '',
@@ -158,6 +159,7 @@ async function setFile(file: File) {
     originalImage: URL.createObjectURL(file),
     imageName: file.name,
     cutoutUrl: '',
+    editorCutoutUrl: '',
     cutoutFile: null,
     cutoutManuallyRefined: false,
     bgRemoved: false,
@@ -175,6 +177,7 @@ async function setFile(file: File) {
     .then(async (result) => {
       state.jobId = result.jobId
       state.cutoutUrl = assetUrl(result.cutoutUrl)
+      state.editorCutoutUrl = assetUrl(result.editorCutoutUrl || result.cutoutUrl)
       state.image = state.cutoutUrl
       state.cutoutFile = null
       state.cutoutManuallyRefined = false
@@ -207,6 +210,9 @@ async function applyManualCutout(keepMask: Blob, eraseMask: Blob) {
       type: 'image/png',
     })
     state.cutoutUrl = `${assetUrl(result.cutoutUrl)}?v=${Date.now()}`
+    state.editorCutoutUrl = `${assetUrl(
+      result.editorCutoutUrl || result.cutoutUrl,
+    )}?v=${Date.now()}`
     state.image = state.cutoutUrl
     state.cutoutManuallyRefined = true
     state.bgRemoved = true
@@ -475,6 +481,7 @@ function reset() {
   state.editGeneration++
   Object.assign(state, {
     sourceFile: null, image: null, originalImage: '', imageName: '', cutoutUrl: '',
+    editorCutoutUrl: '',
     cutoutFile: null, cutoutManuallyRefined: false, jobId: '', removing: false,
     refiningCutout: false,
     bgRemoved: false, analyzing: false, translating: false, refiningIndex: -1,
@@ -531,6 +538,7 @@ async function loadSavedWork(detail: WorkDetail) {
   state.originalImage = ''
   state.imageName = ''
   state.cutoutUrl = ''
+  state.editorCutoutUrl = ''
   state.cutoutFile = null
   state.cutoutManuallyRefined = false
   state.jobId = ''

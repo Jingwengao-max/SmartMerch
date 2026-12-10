@@ -24,7 +24,7 @@ from ai_copywriter import (
     translate_with_ai,
 )
 from background_texture import build_textured_background
-from cutout_refinement import refine_cutout_with_masks
+from cutout_refinement import refine_cutout_with_masks, save_cutout_variants
 from font_catalog import public_font_catalog
 from decoration_catalog import (
     LIBRARY_DIR as DECORATION_LIBRARY_DIR,
@@ -634,10 +634,11 @@ async def cutout_product(image: UploadFile = File(...)):
     source.write_bytes(await image.read())
     try:
         product_path = job_dir / "product_cutout.png"
+        editor_cutout_path = job_dir / "product_cutout_full.png"
         product = cutout(
             source,
             product_path,
-            alpha_target=job_dir / "product_alpha.png",
+            alpha_target=editor_cutout_path,
         )
         features = extract_product_features(product)
         save_job({
@@ -650,6 +651,7 @@ async def cutout_product(image: UploadFile = File(...)):
             "jobId": job_id,
             "imageName": image.filename or "product.png",
             "cutoutUrl": _public(product_path),
+            "editorCutoutUrl": _public(editor_cutout_path),
             "productFeatures": features,
         }
     except Exception as error:
@@ -683,7 +685,13 @@ async def refine_cutout(
     if not sources:
         raise HTTPException(404, "找不到任务原图，请重新上传。")
     source_path = sources[0]
-    alpha_path = job_dir / "product_alpha.png"
+    editor_cutout_path = job_dir / "product_cutout_full.png"
+    legacy_alpha_path = job_dir / "product_alpha.png"
+    alpha_path = (
+        editor_cutout_path
+        if editor_cutout_path.is_file()
+        else legacy_alpha_path
+    )
     try:
         if not alpha_path.is_file():
             cutout(
@@ -702,16 +710,13 @@ async def refine_cutout(
                 opened_erase.copy(),
                 feather_radius=max(1.0, min(opened_source.size) * 0.0015),
             )
-        bounds = refined.getchannel("A").getbbox()
-        if not bounds:
-            raise ValueError("涂抹后没有保留任何可见主体。")
-        refined = refined.crop(bounds)
         output = job_dir / "product_cutout_manual.png"
-        refined.save(output)
+        refined = save_cutout_variants(refined, editor_cutout_path, output)
         features = extract_product_features(refined)
         return {
             "jobId": job_id,
             "cutoutUrl": _public(output),
+            "editorCutoutUrl": _public(editor_cutout_path),
             "productFeatures": features,
             "manual": True,
         }

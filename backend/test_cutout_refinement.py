@@ -1,5 +1,7 @@
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
@@ -9,6 +11,7 @@ from cutout_refinement import (
     matting_mode,
     needs_alpha_refinement,
     refine_cutout_with_masks,
+    save_cutout_variants,
     soften_alpha_edges,
 )
 
@@ -79,6 +82,19 @@ class CutoutRefinementTests(unittest.TestCase):
         )
         self.assertEqual(refined.getpixel((50, 50))[3], 0)
         self.assertEqual(refined.getpixel((10, 10))[3], 255)
+
+    def test_save_cutout_variants_keeps_editor_coordinates(self):
+        image = Image.new("RGBA", (120, 100), (0, 0, 0, 0))
+        ImageDraw.Draw(image).rectangle((30, 20, 79, 69), fill=(90, 120, 150, 255))
+        with tempfile.TemporaryDirectory() as temporary:
+            full = Path(temporary) / "full.png"
+            cropped = Path(temporary) / "cropped.png"
+            result = save_cutout_variants(image, full, cropped)
+            with Image.open(full) as opened_full, Image.open(cropped) as opened_cropped:
+                self.assertEqual(opened_full.size, (120, 100))
+                self.assertEqual(opened_cropped.size, (50, 50))
+                self.assertEqual(opened_full.getpixel((30, 20))[3], 255)
+            self.assertEqual(result.size, (50, 50))
 
 
 if __name__ == "__main__":

@@ -143,7 +143,7 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
       :open="painterOpen"
       :job-id="state.jobId"
       :original-url="state.originalImage"
-      :cutout-url="state.cutoutUrl"
+      :cutout-url="state.editorCutoutUrl || state.cutoutUrl"
       :busy="state.refiningCutout"
       @close="painterOpen = false"
       @apply="applyPainter"
