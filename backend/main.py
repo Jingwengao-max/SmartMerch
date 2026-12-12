@@ -129,6 +129,27 @@ def _cutout_model_name() -> str:
     )
 
 
+def _cutout_max_edge() -> int:
+    """Maximum input edge used for segmentation; zero disables downscaling."""
+    raw = os.getenv("PRODUCT_CUTOUT_MAX_EDGE", "1024").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return 1024
+    if value <= 0:
+        return 0
+    return max(512, min(4096, value))
+
+
+def _segmentation_input(image: Image.Image) -> Image.Image:
+    max_edge = _cutout_max_edge()
+    if not max_edge or max(image.size) <= max_edge:
+        return image
+    resized = image.copy()
+    resized.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    return resized
+
+
 def _rembg_model_cached(model: str) -> bool:
     try:
         from rembg.sessions import sessions_class
@@ -230,7 +251,10 @@ def cutout(source, target, alpha_target=None):
         if keyed is not None:
             image = keyed
         else:
-            image = _run_rembg(image)
+            original_size = image.size
+            image = _run_rembg(_segmentation_input(image))
+            if image.size != original_size:
+                image = image.resize(original_size, Image.Resampling.LANCZOS)
     bounds = image.getchannel("A").getbbox()
     if not bounds:
         raise RuntimeError("未识别到商品主体，请换一张主体清晰的图片。")

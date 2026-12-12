@@ -396,6 +396,31 @@ class PosterPipelineTests(unittest.TestCase):
                 self.assertEqual(full_alpha.size, image.size)
                 self.assertEqual(full_alpha.getpixel((1, 1))[3], 0)
 
+    def test_large_product_is_segmented_at_bounded_size_then_restored(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "large.png"
+            output = Path(temporary) / "cutout.png"
+            full = Path(temporary) / "cutout-full.png"
+            Image.new("RGB", (2400, 1600), (120, 90, 70)).save(source)
+
+            def fake_rembg(image):
+                self.assertEqual(image.size, (1024, 683))
+                return Image.new("RGBA", image.size, (120, 90, 70, 255))
+
+            with patch.dict(
+                os.environ,
+                {"PRODUCT_CUTOUT_MAX_EDGE": "1024"},
+                clear=False,
+            ), patch("main._detect_border_background", return_value=None), patch(
+                "main._run_rembg",
+                side_effect=fake_rembg,
+            ):
+                result = cutout(source, output, alpha_target=full)
+
+            self.assertEqual(result.size, (2400, 1600))
+            with Image.open(full) as opened:
+                self.assertEqual(opened.size, (2400, 1600))
+
     def test_product_rembg_uses_high_quality_postprocessing(self):
         source = Image.new("RGBA", (32, 32), (120, 80, 60, 255))
         result = Image.new("RGBA", (32, 32), (0, 0, 0, 0))

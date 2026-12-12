@@ -79,6 +79,7 @@ const state = reactive({
   imageName: '',
   cutoutUrl: '',
   editorCutoutUrl: '',
+  uploadJobId: '',
   cutoutFile: null as File | null,
   cutoutManuallyRefined: false,
   jobId: '',
@@ -160,6 +161,7 @@ async function setFile(file: File) {
     imageName: file.name,
     cutoutUrl: '',
     editorCutoutUrl: '',
+    uploadJobId: '',
     cutoutFile: null,
     cutoutManuallyRefined: false,
     bgRemoved: false,
@@ -176,6 +178,7 @@ async function setFile(file: File) {
   const cutoutTask = cutoutProduct(file)
     .then(async (result) => {
       state.jobId = result.jobId
+      state.uploadJobId = result.jobId
       state.cutoutUrl = assetUrl(result.cutoutUrl)
       state.editorCutoutUrl = assetUrl(result.editorCutoutUrl || result.cutoutUrl)
       state.image = state.cutoutUrl
@@ -438,6 +441,7 @@ async function startGenerate() {
       const result = await generateFromPosterTemplate({
         templateId: state.dynamicTemplate.templateId,
         image: generationImage,
+        uploadJobId: state.uploadJobId,
         content: { ...state.copy },
       })
       state.jobId = result.jobId
@@ -454,6 +458,7 @@ async function startGenerate() {
     }
     const result = await generatePosters({
       image: generationImage,
+      uploadJobId: state.uploadJobId,
       style: state.style,
       copy: { ...state.copy },
     })
@@ -482,6 +487,7 @@ function reset() {
   Object.assign(state, {
     sourceFile: null, image: null, originalImage: '', imageName: '', cutoutUrl: '',
     editorCutoutUrl: '',
+    uploadJobId: '',
     cutoutFile: null, cutoutManuallyRefined: false, jobId: '', removing: false,
     refiningCutout: false,
     bgRemoved: false, analyzing: false, translating: false, refiningIndex: -1,
@@ -539,6 +545,7 @@ async function loadSavedWork(detail: WorkDetail) {
   state.imageName = ''
   state.cutoutUrl = ''
   state.editorCutoutUrl = ''
+  state.uploadJobId = ''
   state.cutoutFile = null
   state.cutoutManuallyRefined = false
   state.jobId = ''

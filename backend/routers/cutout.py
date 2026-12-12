@@ -1,0 +1,124 @@
+"""Product cutout upload and manual refinement routes."""
+
+from __future__ import annotations
+
+import io
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from PIL import Image
+
+from cloud_persistence import save_job
+from cutout_refinement import refine_cutout_with_masks, save_cutout_variants
+from layout_engine import extract_product_features
+from main import cutout
+
+
+ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _job_directory(job_id: str, generated_dir: Path) -> Path:
+    if (
+        len(job_id) != 12
+        or any(character not in "0123456789abcdef" for character in job_id.lower())
+    ):
+        raise HTTPException(400, "无效的任务编号。")
+    job_dir = generated_dir / job_id
+    if not job_dir.is_dir():
+        raise HTTPException(404, "找不到该任务的商品图片，请重新上传。")
+    return job_dir
+
+
+def create_cutout_router(
+    generated_dir: Path,
+    public_url: Callable[[Path], str],
+) -> APIRouter:
+    """Build cutout routes with explicit runtime storage dependencies."""
+    router = APIRouter(tags=["cutout"])
+
+    @router.post("/api/cutout")
+    async def cutout_product(image: UploadFile = File(...)):
+        """Cut out an uploaded product and retain a full-size editor image."""
+        suffix = Path(image.filename or "product.png").suffix.lower()
+        if suffix not in ALLOWED_IMAGE_SUFFIXES:
+            raise HTTPException(400, "请上传 PNG、JPG 或 WEBP 图片。")
+        job_id = uuid.uuid4().hex[:12]
+        job_dir = generated_dir / job_id
+        job_dir.mkdir(parents=True)
+        source = job_dir / f"source{suffix}"
+        source.write_bytes(await image.read())
+        try:
+            product_path = job_dir / "product_cutout.png"
+            editor_cutout_path = job_dir / "product_cutout_full.png"
+            product = cutout(source, product_path, alpha_target=editor_cutout_path)
+            features = extract_product_features(product)
+            save_job({
+                "job_id": job_id,
+                "status": "cutout_ready",
+                "image_name": image.filename or "product.png",
+                "product_features": features,
+            })
+            return {
+                "jobId": job_id,
+                "imageName": image.filename or "product.png",
+                "cutoutUrl": public_url(product_path),
+                "editorCutoutUrl": public_url(editor_cutout_path),
+                "productFeatures": features,
+            }
+        except Exception as error:
+            raise HTTPException(500, f"自动抠图失败：{error}") from error
+
+    @router.post("/api/jobs/{job_id}/refine-cutout")
+    async def refine_cutout(
+        job_id: str,
+        keep_mask: UploadFile = File(...),
+        erase_mask: UploadFile = File(...),
+    ):
+        """Apply painted keep/erase masks to the full-size automatic cutout."""
+        job_dir = _job_directory(job_id, generated_dir)
+        sources = sorted(
+            path for path in job_dir.glob("source.*")
+            if path.suffix.lower() in ALLOWED_IMAGE_SUFFIXES
+        )
+        if not sources:
+            raise HTTPException(404, "找不到任务原图，请重新上传。")
+        source_path = sources[0]
+        editor_cutout_path = job_dir / "product_cutout_full.png"
+        legacy_alpha_path = job_dir / "product_alpha.png"
+        alpha_path = editor_cutout_path if editor_cutout_path.is_file() else legacy_alpha_path
+        try:
+            if not alpha_path.is_file():
+                cutout(
+                    source_path,
+                    job_dir / "product_cutout.png",
+                    alpha_target=alpha_path,
+                )
+            with Image.open(source_path) as opened_source, \
+                    Image.open(alpha_path) as opened_auto, \
+                    Image.open(io.BytesIO(await keep_mask.read())) as opened_keep, \
+                    Image.open(io.BytesIO(await erase_mask.read())) as opened_erase:
+                refined = refine_cutout_with_masks(
+                    opened_source.copy(),
+                    opened_auto.copy(),
+                    opened_keep.copy(),
+                    opened_erase.copy(),
+                    feather_radius=max(1.0, min(opened_source.size) * 0.0015),
+                )
+            output = job_dir / "product_cutout_manual.png"
+            refined = save_cutout_variants(refined, editor_cutout_path, output)
+            features = extract_product_features(refined)
+            return {
+                "jobId": job_id,
+                "cutoutUrl": public_url(output),
+                "editorCutoutUrl": public_url(editor_cutout_path),
+                "productFeatures": features,
+                "manual": True,
+            }
+        except HTTPException:
+            raise
+        except Exception as error:
+            raise HTTPException(400, f"手动修整抠图失败：{error}") from error
+
+    return router

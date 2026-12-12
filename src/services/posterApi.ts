@@ -295,10 +295,12 @@ export async function updatePosterTemplate(
 export async function generateFromPosterTemplate(input: {
   templateId: string
   image: File
+  uploadJobId?: string
   content: Record<string, string | string[]>
 }): Promise<{ jobId: string; document: PosterDocument; previewUrl: string }> {
   const body = new FormData()
   body.append('image', input.image)
+  if (input.uploadJobId) body.append('uploadJobId', input.uploadJobId)
   body.append('content', JSON.stringify(input.content))
   return parseResponse<{ jobId: string; document: PosterDocument; previewUrl: string }>(
     await fetch(`${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/generate`, {
@@ -403,11 +405,13 @@ export async function refineCopy(input: {
 
 export async function generatePosters(input: {
   image: File
+  uploadJobId?: string
   style: string
   copy: CopyVariant
 }): Promise<GenerateResult> {
   const body = new FormData()
   body.append('image', input.image)
+  if (input.uploadJobId) body.append('uploadJobId', input.uploadJobId)
   body.append('style', input.style)
   body.append('copy', JSON.stringify(input.copy))
   return parseResponse<GenerateResult>(
