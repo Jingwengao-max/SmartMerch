@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { replaceAssetUrls } from '@/services/worksApi'
 import { assetUrl, renderPoster, type PosterDocument, type PosterElement } from '@/services/posterApi'
 import { FONT_GROUPS, fontStack, resolveFontId } from '@/data/fonts'
 import { useWorks } from '@/composables/useWorks'
@@ -86,6 +87,12 @@ const overlappingLayers = computed(() => {
     ))
     .sort((a, b) => b.zIndex - a.zIndex)
 })
+
+watch(() => worksState.assetUrls, (urls) => {
+  if (!urls) return
+  replaceAssetUrls(working.value, urls)
+  for (const snapshot of [...history.value, ...future.value]) replaceAssetUrls(snapshot, urls)
+}, { flush: 'sync' })
 
 watch(() => props.document, (value) => {
   // Our own edits are also emitted back through the parent. Only replace local

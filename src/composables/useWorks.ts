@@ -1,7 +1,7 @@
 import { computed, reactive, watch } from 'vue'
 import { useAuth } from '@/composables/useAuth'
 import { useStudio } from '@/composables/useStudio'
-import { createWork, updateWork, WorksApiError } from '@/services/worksApi'
+import { createWork, replaceAssetUrls, updateWork, WorksApiError } from '@/services/worksApi'
 import type { PosterDocument } from '@/services/posterApi'
 
 const auth = useAuth()
@@ -9,6 +9,7 @@ const studio = useStudio()
 
 const state = reactive({
   saving: false,
+  assetUrls: null as Record<string, string> | null,
   savedVersion: null as number | null,
   error: '',
 })
@@ -85,6 +86,11 @@ async function doSave(token: number) {
     if (isCurrent()) {
       if (pending.workId === null) {
         studio.state.editingWorkId = result.id
+      }
+      const urls = result.assetUrls
+      if (urls && studio.state.editorDocument) {
+        replaceAssetUrls(studio.state.editorDocument, urls)
+        state.assetUrls = urls
       }
       state.savedVersion = pending.docVersion
     }

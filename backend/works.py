@@ -178,8 +178,8 @@ def _build_staging(
     old_version: str | None,
     document: dict[str, Any],
     request: Request,
-) -> tuple[Path, Path, dict[str, Any]]:
-    """在 .staging 中构建新版本目录，返回 (staging_parent, version_dir, 改写后的 document)。"""
+) -> tuple[Path, Path, dict[str, Any], dict[str, str]]:
+    """在 .staging 中构建新版本，返回目录、改写后的文档和素材 URL 映射。"""
     staging_parent = STAGING_DIR / f"{work_id}.{new_version}.{secrets.token_hex(4)}"
     version_dir = staging_parent / work_id / new_version
     version_dir.mkdir(parents=True, exist_ok=False)
@@ -204,20 +204,20 @@ def _build_staging(
                 raise ValueError(f"资源文件不存在：{url}")
             if url not in name_map:
                 new_name = f"asset_{counter}{src.suffix or '.png'}"
-                name_map[url] = new_name
+                name_map[url] = _works_url(work_id, new_version, new_name)
                 counter += 1
                 shutil.copy2(src, version_dir / new_name)
         rewritten["canvas"] = dict(rewritten.get("canvas") or {})
         bg = rewritten["canvas"].get("backgroundImage")
         if isinstance(bg, str) and bg in name_map:
-            rewritten["canvas"]["backgroundImage"] = _works_url(work_id, new_version, name_map[bg])
+            rewritten["canvas"]["backgroundImage"] = name_map[bg]
         for element in rewritten.get("elements", []):
             if not isinstance(element, dict):
                 continue
             if element.get("type") == "image" and element.get("src") in name_map:
-                element["src"] = _works_url(work_id, new_version, name_map[element["src"]])
+                element["src"] = name_map[element["src"]]
         _render_preview(rewritten, staging_parent, version_dir)
-        return staging_parent, version_dir, rewritten
+        return staging_parent, version_dir, rewritten, name_map
     except Exception:
         _unregister_staging(staging_parent)
         shutil.rmtree(staging_parent, ignore_errors=True)
@@ -339,7 +339,7 @@ def create_work(request: Request, payload: SaveRequest, user: dict = Depends(get
     )
 
     try:
-        staging_parent, version_dir, rewritten = _build_staging(work_id, new_version, None, document, request)
+        staging_parent, version_dir, rewritten, asset_urls = _build_staging(work_id, new_version, None, document, request)
     except HTTPException:
         raise
     except Exception as error:
@@ -366,7 +366,7 @@ def create_work(request: Request, payload: SaveRequest, user: dict = Depends(get
     finally:
         connection.close()
 
-    return {"id": work_id, "title": title, "previewUrl": preview_url, "createdAt": now, "updatedAt": now}
+    return {"id": work_id, "title": title, "previewUrl": preview_url, "createdAt": now, "updatedAt": now, "assetUrls": asset_urls}
 
 
 @router.get("")
@@ -451,7 +451,7 @@ def update_work(request: Request, work_id: str, payload: SaveRequest, user: dict
         )
 
         try:
-            staging_parent, version_dir, rewritten = _build_staging(work_id, new_version, old_version, document, request)
+            staging_parent, version_dir, rewritten, asset_urls = _build_staging(work_id, new_version, old_version, document, request)
         except StaleResourceError:
             raise HTTPException(409, "作品已被更新，请刷新后重试。")
         except HTTPException:
@@ -503,7 +503,7 @@ def update_work(request: Request, work_id: str, payload: SaveRequest, user: dict
                 except OSError:
                     pass  # 安全策略：不删除，仅记录日志外的不处理
 
-        return {"id": work_id, "title": title, "previewUrl": preview_url, "updatedAt": now}
+        return {"id": work_id, "title": title, "previewUrl": preview_url, "updatedAt": now, "assetUrls": asset_urls}
 
 
 @router.delete("/{work_id}")

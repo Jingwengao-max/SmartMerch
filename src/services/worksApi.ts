@@ -11,6 +11,22 @@ export interface WorkSummary {
   updatedAt: string
 }
 
+interface SaveWorkResult extends WorkSummary {
+  assetUrls: Record<string, string>
+}
+
+export function replaceAssetUrls(document: PosterDocument, urls: Record<string, string>) {
+  const replacements = new Map(Object.entries(urls))
+  if (document.canvas.backgroundImage) {
+    document.canvas.backgroundImage = replacements.get(document.canvas.backgroundImage) ?? document.canvas.backgroundImage
+  }
+  for (const layer of document.elements) {
+    if (layer.type === 'image' && layer.src) {
+      layer.src = replacements.get(layer.src) ?? layer.src
+    }
+  }
+}
+
 export interface SaveWorkPayload {
   title?: string
   style?: string | null
@@ -64,12 +80,12 @@ function jsonRequest<T>(path: string, method: 'POST' | 'PUT', body: SaveWorkPayl
   })
 }
 
-export function createWork(body: SaveWorkPayload): Promise<WorkSummary> {
-  return jsonRequest<WorkSummary>('/api/works', 'POST', body)
+export function createWork(body: SaveWorkPayload): Promise<SaveWorkResult> {
+  return jsonRequest<SaveWorkResult>('/api/works', 'POST', body)
 }
 
-export function updateWork(workId: string, body: SaveWorkPayload): Promise<WorkSummary> {
-  return jsonRequest<WorkSummary>(`/api/works/${encodeURIComponent(workId)}`, 'PUT', body)
+export function updateWork(workId: string, body: SaveWorkPayload): Promise<SaveWorkResult> {
+  return jsonRequest<SaveWorkResult>(`/api/works/${encodeURIComponent(workId)}`, 'PUT', body)
 }
 
 export interface WorkDetail {
