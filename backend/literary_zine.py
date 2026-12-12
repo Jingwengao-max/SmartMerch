@@ -60,7 +60,7 @@ def compile_recipe(copy: dict[str, Any], mean_rgb: tuple[int, int, int]) -> dict
         "mainHue": hue_name,
         "mainHueHex": hue_hex,
         "mood": str(copy.get("mood") or "quiet, poetic, archival and diary-like")[:60],
-        "decorativeSystem": "one fine annotation line or no decorative marks",
+        "decorativeSystem": "no decorative marks",
         "preservation": "high",
     }
 
@@ -145,7 +145,7 @@ def layered_elements(
     product_size: tuple[int, int],
     recipe: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Build a fully editable background, product, decoration and type stack."""
+    """Build a fully editable background, product and type stack."""
     centers = {
         "center-high": (0.50, 0.36), "center-low": (0.50, 0.64),
         "left-middle": (0.28, 0.50), "right-middle": (0.72, 0.50),
@@ -163,7 +163,6 @@ def layered_elements(
     y = round(CANVAS[1] * center_y - height / 2)
     x = max(50, min(CANVAS[0] - width - 50, x))
     y = max(150, min(CANVAS[1] - height - 170, y))
-    accent = recipe["mainHueHex"]
     elements = [
         {
             "id": "literary-paper", "type": "image", "role": "background",
@@ -171,28 +170,9 @@ def layered_elements(
             "height": CANVAS[1], "rotation": 0, "zIndex": 0,
         },
         {
-            "id": "literary-accent-block", "type": "shape", "role": "accent",
-            "shape": "rect", "fill": accent, "opacity": 0.92, "radius": 0,
-            "x": max(40, x - 34), "y": y + round(height * 0.64),
-            "width": max(90, round(width * 0.38)), "height": max(30, round(height * 0.12)),
-            "rotation": -3, "zIndex": 1,
-        },
-        {
             "id": "literary-product", "type": "image", "role": "product",
             "src": product_url, "x": x, "y": y, "width": width, "height": height,
             "rotation": 0, "zIndex": 2,
-        },
-        {
-            "id": "literary-rule", "type": "shape", "role": "annotation",
-            "shape": "rect", "fill": "#5e5a55", "opacity": 0.82, "radius": 0,
-            "x": min(CANVAS[0] - 250, x + width + 24), "y": y + round(height * 0.42),
-            "width": 210, "height": 2, "rotation": 0, "zIndex": 3,
-        },
-        {
-            "id": "literary-dot", "type": "shape", "role": "registration-mark",
-            "shape": "rect", "fill": accent, "opacity": 1, "radius": 9,
-            "x": min(CANVAS[0] - 30, x + width + 18), "y": y + round(height * 0.42) - 8,
-            "width": 18, "height": 18, "rotation": 0, "zIndex": 3,
         },
     ]
     elements.extend(typography_elements(recipe))

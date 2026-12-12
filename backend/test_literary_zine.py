@@ -59,7 +59,7 @@ class LiteraryZineTests(unittest.TestCase):
         if title["y"] > 1000:
             self.assertLessEqual(title["y"] + title["height"], note["y"])
 
-    def test_full_layer_stack_keeps_background_product_decor_and_copy_separate(self):
+    def test_layer_stack_contains_only_background_product_and_copy(self):
         recipe = compile_recipe(
             {"theme": "雨后玻璃瓶", "phrase": "AFTER RAIN", "note": "瓶身上留着一点水汽"},
             (80, 120, 170),
@@ -68,9 +68,8 @@ class LiteraryZineTests(unittest.TestCase):
         by_id = {element["id"]: element for element in elements}
         self.assertEqual(by_id["literary-paper"]["role"], "background")
         self.assertEqual(by_id["literary-product"]["role"], "product")
-        self.assertEqual(by_id["literary-accent-block"]["type"], "shape")
         self.assertEqual(by_id["literary-phrase"]["type"], "text")
-        self.assertEqual(len(elements), 9)
+        self.assertEqual([element["type"] for element in elements], ["image", "image"] + ["text"] * 4)
 
     def test_quality_gate_accepts_sparse_paper_poster(self):
         image = Image.open(io.BytesIO(base64.b64decode(_generated_payload()))).resize(CANVAS)

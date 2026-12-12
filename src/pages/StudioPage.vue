@@ -49,6 +49,7 @@ onBeforeRouteLeave((to) => {
   if (state.generated && state.editorDocument && works.isDirty.value) {
     if (!window.confirm('当前有未保存的修改，确定离开吗？')) return false
   }
+  works.cancelPendingSave()
   if (to.name === 'template-editor') suspendForTemplateEdit()
   return true
 })

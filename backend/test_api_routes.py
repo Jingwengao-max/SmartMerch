@@ -1,6 +1,14 @@
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi import HTTPException, Request, Response
 
 from api import app
+from auth import require_template_admin
+from services.asset_access import create_job, generated_asset
 
 
 class ApiRouteContractTests(unittest.TestCase):
@@ -26,6 +34,41 @@ class ApiRouteContractTests(unittest.TestCase):
     def test_generation_route_remains_registered_after_modularization(self):
         paths = app.openapi()["paths"]
         self.assertIn("post", paths["/api/generate"])
+
+
+class AssetAccessTests(unittest.TestCase):
+    @staticmethod
+    def request(cookie: str = "") -> Request:
+        return Request({"type": "http", "headers": [(b"cookie", cookie.encode())]})
+
+    def test_only_the_creating_browser_can_read_job_assets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            job_dir = root / "template_jobs" / "abcd1234abcd"
+            response = Response()
+            create_job(job_dir, self.request(), response)
+            cookie = response.headers["set-cookie"].split(";", 1)[0]
+            asset = job_dir / "preview.png"
+
+            generated_asset(root, asset, self.request(cookie))
+            for path, request in [
+                (asset, self.request()),
+                (job_dir / ".owner", self.request(cookie)),
+                (root / "templates" / "shared.json", self.request(cookie)),
+            ]:
+                with self.assertRaises(HTTPException) as denied:
+                    generated_asset(root, path, request)
+                self.assertEqual(denied.exception.status_code, 404)
+
+    def test_template_manager_uses_account_id(self):
+        request = self.request()
+        with patch.dict(os.environ, {"SMARTMERCH_TEMPLATE_ADMIN_IDS": "admin-id"}):
+            with patch("auth.get_current_user", return_value={"id": "admin-id"}):
+                require_template_admin(request)
+            with patch("auth.get_current_user", return_value={"id": "other-id"}):
+                with self.assertRaises(HTTPException) as denied:
+                    require_template_admin(request)
+                self.assertEqual(denied.exception.status_code, 403)
 
 
 if __name__ == "__main__":

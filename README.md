@@ -105,3 +105,7 @@ npm run build
 - [后端使用说明](backend/README.md)与 [API 契约](backend/API_CONTRACT.md)。
 - [已知问题](docs/known-issues.md)。参考海报解析结果需要人工核对，特别是复杂背景、重叠文字和低对比度区域。
 - [字体来源与许可](backend/FONT_LICENSES.md)和[装饰素材来源](backend/decorations/README.md)。
+
+### 模板管理权限
+
+为管理人员注册账号后，从该账号登录状态下的 `GET /api/auth/me` 响应中取得用户 `id`。在后端设置 `SMARTMERCH_TEMPLATE_ADMIN_IDS`，多个 ID 用逗号分隔，重启服务后生效。模板列表和生成仍可直接使用。

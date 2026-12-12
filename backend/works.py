@@ -20,11 +20,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from auth import get_current_user
 from db import get_connection, GENERATED_DIR, WORKS_DIR
+from services.asset_access import generated_asset
 from poster_design_source import STATIC_DIR as POSTER_DESIGN_STATIC_DIR
 
 STATIC_PREFIX = "/works-static"
@@ -176,6 +177,7 @@ def _build_staging(
     new_version: str,
     old_version: str | None,
     document: dict[str, Any],
+    request: Request,
 ) -> tuple[Path, Path, dict[str, Any]]:
     """在 .staging 中构建新版本目录，返回 (staging_parent, version_dir, 改写后的 document)。"""
     staging_parent = STAGING_DIR / f"{work_id}.{new_version}.{secrets.token_hex(4)}"
@@ -196,6 +198,8 @@ def _build_staging(
                 if old_version is None or parts[1] != old_version:
                     raise StaleResourceError("资源 URL 的版本不是当前版本。")
             src = _source_file(prefix, relative)
+            if prefix == "/generated/":
+                generated_asset(GENERATED_DIR, src, request)
             if not src.is_file():
                 raise ValueError(f"资源文件不存在：{url}")
             if url not in name_map:
@@ -322,7 +326,7 @@ def _cleanup_staging_parent(staging_parent: Path) -> None:
 
 # ── 接口 ─────────────────────────────────────────────────
 @router.post("", status_code=201)
-def create_work(payload: SaveRequest, user: dict = Depends(get_current_user)):
+def create_work(request: Request, payload: SaveRequest, user: dict = Depends(get_current_user)):
     _sweep_gc()
     document = _validate_document(payload.document)
     user_id = user["id"]
@@ -335,7 +339,7 @@ def create_work(payload: SaveRequest, user: dict = Depends(get_current_user)):
     )
 
     try:
-        staging_parent, version_dir, rewritten = _build_staging(work_id, new_version, None, document)
+        staging_parent, version_dir, rewritten = _build_staging(work_id, new_version, None, document, request)
     except HTTPException:
         raise
     except Exception as error:
@@ -418,7 +422,7 @@ def get_work(work_id: str, user: dict = Depends(get_current_user)):
 
 
 @router.put("/{work_id}")
-def update_work(work_id: str, payload: SaveRequest, user: dict = Depends(get_current_user)):
+def update_work(request: Request, work_id: str, payload: SaveRequest, user: dict = Depends(get_current_user)):
     if not _WORK_ID_RE.fullmatch(work_id):
         raise HTTPException(404, "作品不存在。")
     _sweep_gc()
@@ -447,7 +451,7 @@ def update_work(work_id: str, payload: SaveRequest, user: dict = Depends(get_cur
         )
 
         try:
-            staging_parent, version_dir, rewritten = _build_staging(work_id, new_version, old_version, document)
+            staging_parent, version_dir, rewritten = _build_staging(work_id, new_version, old_version, document, request)
         except StaleResourceError:
             raise HTTPException(409, "作品已被更新，请刷新后重试。")
         except HTTPException:

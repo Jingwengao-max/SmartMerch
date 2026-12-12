@@ -56,7 +56,11 @@ function requestSave(document: PosterDocument) {
 
 async function doSave(token: number) {
   const pending = auth.state.pendingSave
-  if (!pending || state.saving) return
+  if (!pending || state.saving || token !== activeToken) return
+  if (pending.generation !== studio.state.editGeneration) {
+    auth.state.pendingSave = null
+    return
+  }
   state.saving = true
   state.error = ''
   // 本次任务是否仍属于当前编辑上下文（reset/setFile/loadSavedWork 都会 editGeneration++）
@@ -87,10 +91,9 @@ async function doSave(token: number) {
   } catch (error) {
     if (error instanceof WorksApiError && error.status === 401) {
       // 会话过期：仅当 pendingSave 仍属于本次请求且任务已过期时才清理，避免误删新任务暂存。
-      if (token === activeToken && !isCurrent()) {
-        auth.state.pendingSave = null
+      if (token === activeToken && isCurrent() && auth.state.pendingSave === pending) {
+        auth.requireLogin()
       }
-      auth.requireLogin()
     } else if (error instanceof WorksApiError && error.status === 404 && pending.workId !== null) {
       // 更新目标已被删除：转为新创作，避免反复 PUT 已删作品。
       if (isCurrent()) {
@@ -119,11 +122,18 @@ watch(
 watch(
   () => studio.state.editGeneration,
   () => {
+    if (auth.state.pendingSave?.generation !== studio.state.editGeneration) {
+      auth.state.pendingSave = null
+    }
     state.error = ''
     state.savedVersion = studio.state.editingWorkId !== null ? studio.state.docVersion : null
   }
 )
 
+function cancelPendingSave() {
+  auth.state.pendingSave = null
+}
+
 export function useWorks() {
-  return { state, isDirty, requestSave }
+  return { state, isDirty, requestSave, cancelPendingSave }
 }

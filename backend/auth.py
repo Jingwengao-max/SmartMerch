@@ -198,6 +198,18 @@ def get_current_user(request: Request) -> dict:
     return user
 
 
+def require_template_admin(request: Request) -> None:
+    _verify_origin(request)
+    user = get_current_user(request)
+    allowed_ids = {
+        account_id.strip()
+        for account_id in os.getenv("SMARTMERCH_TEMPLATE_ADMIN_IDS", "").split(",")
+        if account_id.strip()
+    }
+    if user["id"] not in allowed_ids:
+        raise HTTPException(403, "需要模板管理权限。")
+
+
 # ── 请求模型 ─────────────────────────────────────────────
 class Credentials(BaseModel):
     email: str

@@ -51,6 +51,7 @@ export function useAuth() {
     state.modalOpen = true
   }
   function closeModal() {
+    state.pendingSave = null
     state.modalOpen = false
   }
   function switchMode() {
@@ -80,6 +81,7 @@ export function useAuth() {
     } catch {
       // 接口失败也照常退出本地状态；真实会话在刷新后会重新判断。
     } finally {
+      state.pendingSave = null
       state.user = null
       state.status = 'guest'
     }

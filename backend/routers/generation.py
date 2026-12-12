@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from PIL import Image
 
 from cloud_persistence import save_job
@@ -29,6 +29,8 @@ from literary_zine import (
     generate as generate_literary_zine,
     layered_elements as literary_layered_elements,
 )
+from services.asset_access import create_job, require_upload_job
+from services.job_concurrency import limit_image_jobs
 from services.product_image import prepare_product
 
 
@@ -43,8 +45,10 @@ def create_generation_router(
     """Build poster generation routes with explicit storage and rendering dependencies."""
     router = APIRouter(tags=["generation"])
 
-    @router.post("/api/generate")
-    async def generate(
+    @router.post("/api/generate", dependencies=[Depends(limit_image_jobs)])
+    def generate(
+        request: Request,
+        response: Response,
         image: UploadFile = File(...),
         title: str | None = Form(None),
         subtitle: str | None = Form(None),
@@ -64,11 +68,13 @@ def create_generation_router(
         suffix = Path(image.filename or "product.png").suffix.lower()
         if suffix not in ALLOWED_IMAGE_SUFFIXES:
             raise HTTPException(400, "请上传PNG、JPG或WEBP图片。")
+        if upload_job_id:
+            require_upload_job(generated_dir, upload_job_id, request)
         job_id = uuid.uuid4().hex[:12]
         job_dir = generated_dir / job_id
-        job_dir.mkdir(parents=True)
+        create_job(job_dir, request, response)
         source = job_dir / f"source{suffix}"
-        source.write_bytes(await image.read())
+        source.write_bytes(image.file.read())
         try:
             resolved_title = (title or name or "新品上市").strip()
             resolved_subtitle = (subtitle or feature or "让美好融入日常").strip()

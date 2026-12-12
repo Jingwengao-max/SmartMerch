@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from ai_copywriter import (
     analyze_with_ai,
@@ -23,12 +23,16 @@ from style_specs import STYLE_SPECS
 ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 
 
-def _job_product_path(job_id: str, generated_dir: Path) -> Path:
+from services.asset_access import require_job
+
+
+def _job_product_path(job_id: str, generated_dir: Path, request: Request) -> Path:
     if (
         len(job_id) != 12
         or any(character not in "0123456789abcdef" for character in job_id.lower())
     ):
         raise HTTPException(400, "无效的任务编号。")
+    require_job(generated_dir / job_id, request)
     path = generated_dir / job_id / "product_cutout.png"
     if not path.is_file():
         raise HTTPException(404, "找不到该任务的商品图片，请重新上传。")
@@ -65,12 +69,12 @@ def create_copywriting_router(generated_dir: Path) -> APIRouter:
     router = APIRouter(tags=["copywriting"])
 
     @router.post("/api/analyze-copy")
-    async def analyze_copy(image: UploadFile = File(...)):
+    def analyze_copy(image: UploadFile = File(...)):
         suffix = Path(image.filename or "product.jpg").suffix.lower()
         if suffix not in ALLOWED_IMAGE_SUFFIXES:
             raise HTTPException(400, "请上传PNG、JPG或WEBP图片。")
         temporary = generated_dir / f"copy_{uuid.uuid4().hex[:12]}{suffix}"
-        temporary.write_bytes(await image.read())
+        temporary.write_bytes(image.file.read())
         try:
             if ai_configured():
                 return analyze_with_ai(temporary)
@@ -81,7 +85,8 @@ def create_copywriting_router(generated_dir: Path) -> APIRouter:
             temporary.unlink(missing_ok=True)
 
     @router.post("/api/copy")
-    async def generate_copy(
+    def generate_copy(
+        request: Request,
         job_id: str = Form("", alias="jobId"),
         name: str = Form(""),
         feature: str = Form(""),
@@ -93,7 +98,7 @@ def create_copywriting_router(generated_dir: Path) -> APIRouter:
         context: str = Form(""),
     ):
         """Generate three copy suggestions from the cutout and known fields."""
-        path = _job_product_path(job_id, generated_dir)
+        path = _job_product_path(job_id, generated_dir, request)
         try:
             points = json.loads(selling_points)
             if not isinstance(points, list):
@@ -153,7 +158,7 @@ def create_copywriting_router(generated_dir: Path) -> APIRouter:
             raise HTTPException(502, f"AI翻译失败：{error}") from error
 
     @router.post("/api/copy/refine")
-    def refine_copy(payload: dict[str, Any]):
+    def refine_copy(request: Request, payload: dict[str, Any]):
         """Refine one copy candidate from structured or legacy feedback."""
         job_id = str(payload.get("jobId", ""))
         style = str(payload.get("style", "editorial"))
@@ -168,7 +173,7 @@ def create_copywriting_router(generated_dir: Path) -> APIRouter:
             raise HTTPException(503, "尚未配置视觉模型，暂时无法按意见修改。")
         try:
             result = refine_with_ai(
-                _job_product_path(job_id, generated_dir),
+                _job_product_path(job_id, generated_dir, request),
                 current,
                 instruction,
                 style,

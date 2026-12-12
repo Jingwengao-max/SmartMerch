@@ -7,13 +7,15 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from PIL import Image
 
 from cloud_persistence import save_job
 from cutout_refinement import refine_cutout_with_masks, save_cutout_variants
 from layout_engine import extract_product_features
 from main import cutout
+from services.asset_access import create_job, require_job
+from services.job_concurrency import limit_image_jobs
 
 
 ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
@@ -38,17 +40,17 @@ def create_cutout_router(
     """Build cutout routes with explicit runtime storage dependencies."""
     router = APIRouter(tags=["cutout"])
 
-    @router.post("/api/cutout")
-    async def cutout_product(image: UploadFile = File(...)):
+    @router.post("/api/cutout", dependencies=[Depends(limit_image_jobs)])
+    def cutout_product(request: Request, response: Response, image: UploadFile = File(...)):
         """Cut out an uploaded product and retain a full-size editor image."""
         suffix = Path(image.filename or "product.png").suffix.lower()
         if suffix not in ALLOWED_IMAGE_SUFFIXES:
             raise HTTPException(400, "请上传 PNG、JPG 或 WEBP 图片。")
         job_id = uuid.uuid4().hex[:12]
         job_dir = generated_dir / job_id
-        job_dir.mkdir(parents=True)
+        create_job(job_dir, request, response)
         source = job_dir / f"source{suffix}"
-        source.write_bytes(await image.read())
+        source.write_bytes(image.file.read())
         try:
             product_path = job_dir / "product_cutout.png"
             editor_cutout_path = job_dir / "product_cutout_full.png"
@@ -70,14 +72,16 @@ def create_cutout_router(
         except Exception as error:
             raise HTTPException(500, f"自动抠图失败：{error}") from error
 
-    @router.post("/api/jobs/{job_id}/refine-cutout")
-    async def refine_cutout(
+    @router.post("/api/jobs/{job_id}/refine-cutout", dependencies=[Depends(limit_image_jobs)])
+    def refine_cutout(
+        request: Request,
         job_id: str,
         keep_mask: UploadFile = File(...),
         erase_mask: UploadFile = File(...),
     ):
         """Apply painted keep/erase masks to the full-size automatic cutout."""
         job_dir = _job_directory(job_id, generated_dir)
+        require_job(job_dir, request)
         sources = sorted(
             path for path in job_dir.glob("source.*")
             if path.suffix.lower() in ALLOWED_IMAGE_SUFFIXES
@@ -97,8 +101,8 @@ def create_cutout_router(
                 )
             with Image.open(source_path) as opened_source, \
                     Image.open(alpha_path) as opened_auto, \
-                    Image.open(io.BytesIO(await keep_mask.read())) as opened_keep, \
-                    Image.open(io.BytesIO(await erase_mask.read())) as opened_erase:
+                    Image.open(io.BytesIO(keep_mask.file.read())) as opened_keep, \
+                    Image.open(io.BytesIO(erase_mask.file.read())) as opened_erase:
                 refined = refine_cutout_with_masks(
                     opened_source.copy(),
                     opened_auto.copy(),

@@ -178,7 +178,23 @@ export function assetUrl(path: string | null | undefined): string {
   return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`
 }
 
+let assetSessionRequest: Promise<void> | undefined
+
+function ensureAssetSession(): Promise<void> {
+  assetSessionRequest ??= fetch(`${API_BASE}/api/asset-session`, {
+    method: 'POST',
+    credentials: 'include',
+  }).then((response) => {
+    if (!response.ok) throw new Error('无法初始化素材会话。')
+  }).catch((error: unknown) => {
+    assetSessionRequest = undefined
+    throw error
+  })
+  return assetSessionRequest
+}
+
 export async function cutoutProduct(file: File) {
+  await ensureAssetSession()
   const body = new FormData()
   body.append('image', file)
   return parseResponse<{
@@ -187,7 +203,7 @@ export async function cutoutProduct(file: File) {
     cutoutUrl: string
     editorCutoutUrl?: string
   }>(
-    await fetch(`${API_BASE}/api/cutout`, { method: 'POST', body })
+    await fetch(`${API_BASE}/api/cutout`, { method: 'POST', credentials: 'include', body })
   )
 }
 
@@ -207,6 +223,7 @@ export async function refineCutout(input: {
     manual: boolean
   }>(
     await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(input.jobId)}/refine-cutout`, {
+      credentials: 'include',
       method: 'POST',
       body,
     }),
@@ -246,10 +263,12 @@ export async function compilePosterTemplate(
 }
 
 export async function analyzeReferencePoster(file: File): Promise<PosterAnalysis> {
+  await ensureAssetSession()
   const body = new FormData()
   body.append('image', file)
   return parseResponse<PosterAnalysis>(
     await fetch(`${API_BASE}/api/templates/analyze-reference`, {
+      credentials: 'include',
       method: 'POST',
       body,
     }),
@@ -259,6 +278,7 @@ export async function analyzeReferencePoster(file: File): Promise<PosterAnalysis
 export async function savePosterTemplate(template: PosterTemplate): Promise<PosterTemplate> {
   return parseResponse<PosterTemplate>(
     await fetch(`${API_BASE}/api/templates`, {
+      credentials: 'include',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ template }),
@@ -285,6 +305,7 @@ export async function updatePosterTemplate(
 ): Promise<PosterTemplate> {
   return parseResponse<PosterTemplate>(
     await fetch(`${API_BASE}/api/templates/${encodeURIComponent(templateId)}`, {
+      credentials: 'include',
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ template }),
@@ -298,12 +319,14 @@ export async function generateFromPosterTemplate(input: {
   uploadJobId?: string
   content: Record<string, string | string[]>
 }): Promise<{ jobId: string; document: PosterDocument; previewUrl: string }> {
+  await ensureAssetSession()
   const body = new FormData()
   body.append('image', input.image)
   if (input.uploadJobId) body.append('uploadJobId', input.uploadJobId)
   body.append('content', JSON.stringify(input.content))
   return parseResponse<{ jobId: string; document: PosterDocument; previewUrl: string }>(
     await fetch(`${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/generate`, {
+      credentials: 'include',
       method: 'POST',
       body,
     }),
@@ -320,6 +343,7 @@ export async function generateTemplateCopy(input: {
   body.append('context', JSON.stringify(input.context))
   return parseResponse<{ jobId: string; copywriting: CopyVariant[]; warning: string }>(
     await fetch(`${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/copy`, {
+      credentials: 'include',
       method: 'POST',
       body,
     }),
@@ -334,6 +358,7 @@ export async function refineTemplateCopy(input: {
 }): Promise<{ jobId: string; copywriting: CopyVariant[]; warning: string }> {
   return parseResponse<{ jobId: string; copywriting: CopyVariant[]; warning: string }>(
     await fetch(`${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/copy/refine`, {
+      credentials: 'include',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
@@ -368,7 +393,7 @@ export async function generateCopy(input: {
   body.append('style', input.style)
   body.append('context', JSON.stringify(input.context))
   return parseResponse<CopyAnalysis & { jobId: string }>(
-    await fetch(`${API_BASE}/api/copy`, { method: 'POST', body })
+    await fetch(`${API_BASE}/api/copy`, { method: 'POST', credentials: 'include', body })
   )
 }
 
@@ -391,6 +416,7 @@ export async function refineCopy(input: {
 }): Promise<CopyAnalysis & { jobId: string }> {
   return parseResponse<CopyAnalysis & { jobId: string }>(
     await fetch(`${API_BASE}/api/copy/refine`, {
+      credentials: 'include',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -409,18 +435,20 @@ export async function generatePosters(input: {
   style: string
   copy: CopyVariant
 }): Promise<GenerateResult> {
+  await ensureAssetSession()
   const body = new FormData()
   body.append('image', input.image)
   if (input.uploadJobId) body.append('uploadJobId', input.uploadJobId)
   body.append('style', input.style)
   body.append('copy', JSON.stringify(input.copy))
   return parseResponse<GenerateResult>(
-    await fetch(`${API_BASE}/api/generate`, { method: 'POST', body })
+    await fetch(`${API_BASE}/api/generate`, { method: 'POST', credentials: 'include', body })
   )
 }
 
 export async function renderPoster(document: PosterDocument): Promise<Blob> {
   const response = await fetch(`${API_BASE}/api/render`, {
+    credentials: 'include',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(document),

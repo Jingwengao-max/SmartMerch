@@ -153,7 +153,8 @@ async function setFile(file: File) {
   if (state.originalImage.startsWith('blob:')) URL.revokeObjectURL(state.originalImage)
   // 替换商品图 = 开始新创作：断开与旧作品的关联。
   state.editingWorkId = null
-  state.editGeneration++
+  const generation = ++state.editGeneration
+  const isCurrent = () => state.editGeneration === generation
   Object.assign(state, {
     sourceFile: file,
     image: URL.createObjectURL(file),
@@ -162,11 +163,15 @@ async function setFile(file: File) {
     cutoutUrl: '',
     editorCutoutUrl: '',
     uploadJobId: '',
+    jobId: '',
+    refiningCutout: false,
+    generating: false,
     cutoutFile: null,
     cutoutManuallyRefined: false,
     bgRemoved: false,
     removing: true,
     analyzing: false,
+    translating: false,
     refiningIndex: -1,
     copywriting: [],
     generated: false,
@@ -176,7 +181,8 @@ async function setFile(file: File) {
   })
 
   const cutoutTask = cutoutProduct(file)
-    .then(async (result) => {
+    .then((result) => {
+      if (!isCurrent()) return
       state.jobId = result.jobId
       state.uploadJobId = result.jobId
       state.cutoutUrl = assetUrl(result.cutoutUrl)
@@ -187,16 +193,21 @@ async function setFile(file: File) {
       state.bgRemoved = true
     })
     .catch((error: Error) => {
+      if (!isCurrent()) return
       state.error = error.message
       state.bgRemoved = false
     })
-    .finally(() => (state.removing = false))
+    .finally(() => {
+      if (isCurrent()) state.removing = false
+    })
 
   await cutoutTask
 }
 
 async function applyManualCutout(keepMask: Blob, eraseMask: Blob) {
   if (!state.jobId || state.refiningCutout) return
+  const generation = state.editGeneration
+  const isCurrent = () => state.editGeneration === generation
   state.refiningCutout = true
   state.error = ''
   try {
@@ -205,9 +216,10 @@ async function applyManualCutout(keepMask: Blob, eraseMask: Blob) {
       keepMask,
       eraseMask,
     })
-    const response = await fetch(assetUrl(result.cutoutUrl), { cache: 'no-store' })
+    const response = await fetch(assetUrl(result.cutoutUrl), { cache: 'no-store', credentials: 'include' })
     if (!response.ok) throw new Error('读取手动抠图结果失败。')
     const blob = await response.blob()
+    if (!isCurrent()) return
     const safeName = state.imageName.replace(/\.[^.]+$/, '') || 'product'
     state.cutoutFile = new File([blob], `${safeName}-manual.png`, {
       type: 'image/png',
@@ -220,10 +232,11 @@ async function applyManualCutout(keepMask: Blob, eraseMask: Blob) {
     state.cutoutManuallyRefined = true
     state.bgRemoved = true
   } catch (error) {
+    if (!isCurrent()) return
     state.error = error instanceof Error ? error.message : '手动抠图失败。'
     throw error
   } finally {
-    state.refiningCutout = false
+    if (isCurrent()) state.refiningCutout = false
   }
 }
 
@@ -268,6 +281,9 @@ function selectStyle(key: string) {
   state.fields = state.styleSpecs[key]?.fields ?? []
   state.copy = { ...(state.copyByStyle[key] ?? {}) }
   state.copywriting = []
+  state.analyzing = false
+  state.translating = false
+  state.refiningIndex = -1
   state.aiWarning = ''
 }
 
@@ -349,6 +365,7 @@ function applyCopywriting(option: CopyVariant) {
 
 async function generateCopySuggestions() {
   if (!state.jobId || state.analyzing || !state.style) return
+  const generation = state.editGeneration
   state.analyzing = true
   state.error = ''
   try {
@@ -363,26 +380,31 @@ async function generateCopySuggestions() {
           style: state.style,
           context: { ...state.copy },
         })
+    if (state.editGeneration !== generation) return
     state.copywriting = result.copywriting
     state.aiWarning = result.warning
   } catch (error) {
+    if (state.editGeneration !== generation) return
     state.aiWarning = error instanceof Error ? error.message : '文案生成失败。'
   } finally {
-    state.analyzing = false
+    if (state.editGeneration === generation) state.analyzing = false
   }
 }
 
 async function translateName() {
   const chineseName = String(state.copy.subtitle || '').trim()
   if (!chineseName || state.translating) return
+  const generation = state.editGeneration
   state.translating = true
   state.aiWarning = ''
   try {
-    state.copy.title = await translateProductName(chineseName)
+    const title = await translateProductName(chineseName)
+    if (state.editGeneration === generation) state.copy.title = title
   } catch (error) {
+    if (state.editGeneration !== generation) return
     state.aiWarning = error instanceof Error ? error.message : '英文名生成失败，请稍后重试。'
   } finally {
-    state.translating = false
+    if (state.editGeneration === generation) state.translating = false
   }
 }
 
@@ -392,6 +414,7 @@ async function refineCopywriting(index: number, feedback: CopyFeedback) {
     Array.isArray(value) ? value.some((item) => item.trim()) : String(value ?? '').trim()
   ))
   if (!current || !hasFeedback || state.refiningIndex >= 0 || !state.style) return
+  const generation = state.editGeneration
   state.refiningIndex = index
   state.error = ''
   try {
@@ -405,13 +428,15 @@ async function refineCopywriting(index: number, feedback: CopyFeedback) {
       : await refineCopy({
           jobId: state.jobId, style: state.style, current, feedback,
         })
+    if (state.editGeneration !== generation) return
     const refined = result.copywriting[0]
     if (refined) state.copywriting[index] = refined
     state.aiWarning = result.warning
   } catch (error) {
+    if (state.editGeneration !== generation) return
     state.error = error instanceof Error ? error.message : '按意见修改失败。'
   } finally {
-    state.refiningIndex = -1
+    if (state.editGeneration === generation) state.refiningIndex = -1
   }
 }
 function selectCandidate(index: number) {
@@ -428,13 +453,15 @@ function updateEditorDocument(document: PosterDocument) {
 
 async function startGenerate() {
   if (state.generating || !state.sourceFile || !state.style || !hasCopy.value) return
+  const generation = state.editGeneration
+  const isCurrent = () => state.editGeneration === generation
   const generationImage = state.cutoutFile ?? state.sourceFile
   state.generating = true
   state.generated = false
   state.genStep = 0
   state.error = ''
   const progress = window.setInterval(() => {
-    if (state.genStep < genSteps.length - 1) state.genStep++
+    if (isCurrent() && state.genStep < genSteps.length - 1) state.genStep++
   }, 900)
   try {
     if (state.dynamicTemplate) {
@@ -444,6 +471,7 @@ async function startGenerate() {
         uploadJobId: state.uploadJobId,
         content: { ...state.copy },
       })
+      if (!isCurrent()) return
       state.jobId = result.jobId
       state.candidates = [{
         ...result.document,
@@ -452,6 +480,7 @@ async function startGenerate() {
       }]
       state.selectedCandidateIndex = 0
       state.editorDocument = JSON.parse(JSON.stringify(result.document)) as PosterDocument
+      state.docVersion++
       state.generated = true
       state.genStep = genSteps.length - 1
       return
@@ -462,6 +491,7 @@ async function startGenerate() {
       style: state.style,
       copy: { ...state.copy },
     })
+    if (!isCurrent()) return
     state.jobId = result.jobId
     state.candidates = result.candidates.map((item) => ({ ...item, previewUrl: assetUrl(item.previewUrl) }))
     state.selectedCandidateIndex = 0
@@ -472,10 +502,11 @@ async function startGenerate() {
     state.generated = true
     state.genStep = genSteps.length - 1
   } catch (error) {
+    if (!isCurrent()) return
     state.error = error instanceof Error ? error.message : '生成失败，请稍后重试。'
   } finally {
     window.clearInterval(progress)
-    state.generating = false
+    if (isCurrent()) state.generating = false
   }
 }
 
@@ -555,6 +586,9 @@ async function loadSavedWork(detail: WorkDetail) {
   state.generating = false
   state.genStep = -1
   state.copywriting = []
+  state.analyzing = false
+  state.translating = false
+  state.refiningIndex = -1
   state.aiWarning = ''
   state.error = ''
   state.docVersion++

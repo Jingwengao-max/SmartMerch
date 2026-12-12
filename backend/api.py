@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import os
 import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -41,14 +42,18 @@ from template_store import (
     save_template as save_dynamic_template,
 )
 
-from auth import router as auth_router
+from auth import get_current_user, require_template_admin, router as auth_router
 from db import init_db, WORKS_DIR
 from works import router as works_router
 from routers.cutout import create_cutout_router
-from routers.copywriting import create_copywriting_router
+from routers.copywriting import _job_product_path, create_copywriting_router
 from routers.system import create_system_router
 from routers.generation import create_generation_router
 from services.rendering import PosterRenderer
+from services.asset_access import (
+    asset_session, create_job, generated_asset, require_upload_job, require_work_owner,
+)
+from services.job_concurrency import limit_image_jobs
 
 
 def _load_local_env() -> None:
@@ -103,7 +108,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.mount("/generated", StaticFiles(directory=GENERATED_DIR), name="generated")
 if DECORATION_LIBRARY_DIR.is_dir():
     app.mount(
         "/decorations",
@@ -120,7 +124,41 @@ if POSTER_DESIGN_STATIC_DIR.is_dir():
     )
 
 # 认证接口必须在 SPA 兜底路由之前注册，避免 /api/auth/* 被兜底返回 HTML。
-app.mount("/works-static", StaticFiles(directory=WORKS_DIR), name="works-static")
+@app.post("/api/asset-session", status_code=204, dependencies=[Depends(asset_session)])
+def initialize_asset_session():
+    pass
+
+
+@app.api_route("/generated/{asset_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+def read_generated_asset(asset_path: str, request: Request):
+    path = _checked_asset_path(f"/generated/{asset_path}", request)
+    if not path.is_file():
+        raise HTTPException(404, "找不到素材。")
+    return FileResponse(path, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.api_route("/works-static/{asset_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+def read_work_asset(asset_path: str, request: Request):
+    path = _checked_asset_path(f"/works-static/{asset_path}", request)
+    if not path.is_file():
+        raise HTTPException(404, "找不到素材。")
+    return FileResponse(path, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+def _checked_asset_path(url: str, request: Request) -> Path:
+    try:
+        path = _asset_path(url)
+    except ValueError as error:
+        raise HTTPException(404, "找不到素材。") from error
+    if url.startswith("/generated/"):
+        generated_asset(GENERATED_DIR, path, request)
+    elif url.startswith("/works-static/"):
+        relative = path.relative_to(WORKS_DIR.resolve())
+        if len(relative.parts) != 3 or any(part.startswith(".") for part in relative.parts):
+            raise HTTPException(404, "找不到素材。")
+        require_work_owner(relative.parts[0], get_current_user(request)["id"])
+    return path
+
 app.include_router(auth_router)
 app.include_router(works_router)
 init_db()
@@ -267,7 +305,7 @@ def compile_poster_template(payload: dict[str, Any]):
         raise HTTPException(400, str(error)) from error
 
 
-@app.post("/api/templates")
+@app.post("/api/templates", dependencies=[Depends(require_template_admin)])
 def save_poster_template(payload: dict[str, Any]):
     template = payload.get("template", payload)
     if not isinstance(template, dict):
@@ -297,7 +335,7 @@ def dynamic_template(template_id: str):
         raise HTTPException(400, str(error)) from error
 
 
-@app.put("/api/templates/{template_id}")
+@app.put("/api/templates/{template_id}", dependencies=[Depends(require_template_admin)])
 def update_poster_template(template_id: str, payload: dict[str, Any]):
     """Update an existing template: prompt, layers, bbox, zIndex, fields…"""
     template = payload.get("template", payload)
@@ -315,8 +353,10 @@ def update_poster_template(template_id: str, payload: dict[str, Any]):
         raise HTTPException(400, str(error)) from error
 
 
-@app.post("/api/templates/{template_id}/generate")
-async def generate_from_dynamic_template(
+@app.post("/api/templates/{template_id}/generate", dependencies=[Depends(limit_image_jobs)])
+def generate_from_dynamic_template(
+    request: Request,
+    response: Response,
     template_id: str,
     image: UploadFile = File(...),
     content_json: str = Form("{}", alias="content"),
@@ -335,11 +375,13 @@ async def generate_from_dynamic_template(
     except (ValueError, json.JSONDecodeError) as error:
         raise HTTPException(400, str(error)) from error
 
+    if upload_job_id:
+        require_upload_job(GENERATED_DIR, upload_job_id, request)
     job_id = uuid.uuid4().hex[:12]
     job_dir = GENERATED_DIR / "template_jobs" / job_id
-    job_dir.mkdir(parents=True)
+    create_job(job_dir, request, response)
     source = job_dir / f"source{suffix}"
-    source.write_bytes(await image.read())
+    source.write_bytes(image.file.read())
     try:
         product_path = job_dir / "product_cutout.png"
         product = prepare_product(source, product_path, GENERATED_DIR, upload_job_id)
@@ -495,8 +537,8 @@ async def generate_from_dynamic_template(
                 poster_prompt=decoration_query,
                 slot_prompts=slot_prompts,
                 palette=palette,
-                output_dir=GENERATED_DIR / "decorations" / "generated",
-                public_prefix="/generated/decorations/generated",
+                output_dir=job_dir / "decorations",
+                public_prefix=_public(job_dir / "decorations"),
                 generation_log=decoration_generation_log,
             )
         _append_decoration_generation_plan(
@@ -518,7 +560,8 @@ async def generate_from_dynamic_template(
 
 
 @app.post("/api/templates/{template_id}/copy")
-async def generate_dynamic_template_copy(
+def generate_dynamic_template_copy(
+    request: Request,
     template_id: str,
     job_id: str = Form("", alias="jobId"),
     context: str = Form("{}"),
@@ -529,10 +572,12 @@ async def generate_dynamic_template_copy(
         if not isinstance(context_data, dict):
             raise ValueError("context 必须是 JSON 对象。")
         result = generate_template_copy(
-            _job_product_path(job_id), template, context_data
+            _job_product_path(job_id, GENERATED_DIR, request), template, context_data
         )
         result["jobId"] = job_id
         return result
+    except HTTPException:
+        raise
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error
     except (ValueError, json.JSONDecodeError) as error:
@@ -542,17 +587,19 @@ async def generate_dynamic_template_copy(
 
 
 @app.post("/api/templates/{template_id}/copy/refine")
-def refine_dynamic_template_copy(template_id: str, payload: dict[str, Any]):
+def refine_dynamic_template_copy(request: Request, template_id: str, payload: dict[str, Any]):
     try:
         template = load_dynamic_template(template_id, DYNAMIC_TEMPLATE_DIR)
         result = refine_template_copy(
-            _job_product_path(str(payload.get("jobId", ""))),
+            _job_product_path(str(payload.get("jobId", "")), GENERATED_DIR, request),
             template,
             payload.get("current") if isinstance(payload.get("current"), dict) else {},
             payload.get("feedback") if isinstance(payload.get("feedback"), dict) else {},
         )
         result["jobId"] = str(payload.get("jobId", ""))
         return result
+    except HTTPException:
+        raise
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
@@ -561,17 +608,17 @@ def refine_dynamic_template_copy(template_id: str, payload: dict[str, Any]):
         raise HTTPException(502, f"动态模板文案修改失败：{error}") from error
 
 
-@app.post("/api/templates/analyze-reference")
-async def analyze_reference_poster(image: UploadFile = File(...)):
+@app.post("/api/templates/analyze-reference", dependencies=[Depends(limit_image_jobs)])
+def analyze_reference_poster(request: Request, response: Response, image: UploadFile = File(...)):
     suffix = Path(image.filename or "poster.png").suffix.lower()
     if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
         raise HTTPException(400, "请上传 PNG、JPG 或 WEBP 参考海报。")
     analysis_dir = GENERATED_DIR / "analysis"
     analysis_dir.mkdir(exist_ok=True)
     job_dir = analysis_dir / uuid.uuid4().hex[:12]
-    job_dir.mkdir(parents=True)
+    create_job(job_dir, request, response)
     source = job_dir / f"source{suffix}"
-    source.write_bytes(await image.read())
+    source.write_bytes(image.file.read())
     try:
         analysis = analyze_reference(source)
         analysis["sourceUrl"] = _public(source)
@@ -613,16 +660,21 @@ def instantiate_poster_template(payload: dict[str, Any]):
         raise HTTPException(400, f"模板实例化失败：{error}") from error
 
 
-@app.post("/api/render")
-def render_endpoint(document: dict[str, Any]):
+@app.post("/api/render", dependencies=[Depends(limit_image_jobs)])
+def render_endpoint(request: Request, document: dict[str, Any]):
     try:
-        image = _render(document)
+        def resolve_asset(url: str, **_kwargs: Any) -> Path:
+            return _checked_asset_path(url, request)
+
+        image = _poster_renderer.render(document, asset_resolver=resolve_asset)
         buffer = io.BytesIO()
         image.save(buffer, format="PNG")
         return Response(
             buffer.getvalue(), media_type="image/png",
             headers={"Content-Disposition": 'attachment; filename="poster.png"'},
         )
+    except HTTPException:
+        raise
     except Exception as error:
         raise HTTPException(400, f"渲染失败：{error}") from error
 
