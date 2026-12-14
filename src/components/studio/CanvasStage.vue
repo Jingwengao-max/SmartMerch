@@ -94,8 +94,8 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
           </div>
         </div>
         <figure v-else>
-          <div class="relative overflow-hidden border border-warm-300">
-            <img :src="state.image" alt="商品" class="w-full" />
+          <div class="flex justify-center border border-warm-300">
+            <img :src="state.image" alt="商品" class="block max-h-96 max-w-full object-contain" />
           </div>
           <figcaption class="mt-3 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.18em]">
             <span class="flex items-center gap-3">

@@ -3,6 +3,11 @@ import showcase2 from '@/assets/images/works/showcase-2-magazine.png'
 import showcase3 from '@/assets/images/works/showcase-3-retro.png'
 import showcase4 from '@/assets/images/works/showcase-4-minimal.jpg'
 import showcase5 from '@/assets/images/works/showcase-5-literary.jpg'
+import showcase6 from '@/assets/images/works/showcase-6-retro-brown.png'
+import showcase7 from '@/assets/images/works/showcase-7-texture.png'
+import showcase8 from '@/assets/images/works/showcase-8.jpg'
+import showcase9 from '@/assets/images/works/showcase-9.jpg'
+import showcase10 from '@/assets/images/works/showcase-10.jpg'
 
 export interface Work {
   id: number
@@ -128,5 +133,45 @@ export const showcaseWorks: ShowcaseWork[] = [
     ratio: '3 / 5',
     caption: '文艺刊物 · 商品海报',
     image: showcase5,
+  },
+  {
+    id: 6,
+    title: '复古棕调商品海报',
+    style: '复古棕',
+    ratio: '3 / 4',
+    caption: '复古棕调 · 商品海报',
+    image: showcase6,
+  },
+  {
+    id: 7,
+    title: '质感商品海报',
+    style: '质感',
+    ratio: '3 / 4',
+    caption: '质感格调 · 商品海报',
+    image: showcase7,
+  },
+  {
+    id: 8,
+    title: '水墨商品海报',
+    style: '水墨',
+    ratio: '590 / 836',
+    caption: '水墨格调 · 商品海报',
+    image: showcase8,
+  },
+  {
+    id: 9,
+    title: '红调商品海报',
+    style: '红调',
+    ratio: '1280 / 1811',
+    caption: '红色主调 · 商品海报',
+    image: showcase9,
+  },
+  {
+    id: 10,
+    title: '清新商品海报',
+    style: '清新',
+    ratio: '850 / 1200',
+    caption: '清新格调 · 商品海报',
+    image: showcase10,
   },
 ]

@@ -45,9 +45,12 @@ withDefaults(
       class="absolute inset-0 flex items-center justify-center px-14 transition-opacity duration-500"
       :style="{ opacity: buildStep >= 1 ? 1 : 0 }"
     >
-      <div v-if="image" class="w-full border bg-paper p-2.5" :style="{ borderColor: fg }">
-        <img :src="image" alt="商品" class="aspect-[4/3] w-full object-cover" />
-      </div>
+      <img
+        v-if="image"
+        :src="image"
+        alt="商品"
+        class="block max-h-80 max-w-full object-contain"
+      />
       <svg v-else viewBox="0 0 200 200" fill="none" class="h-2/5 w-2/5">
         <rect x="55" y="90" width="90" height="95" rx="18" :fill="fg" opacity="0.85" />
         <rect x="72" y="70" width="56" height="26" rx="10" :fill="fg" opacity="0.72" />
