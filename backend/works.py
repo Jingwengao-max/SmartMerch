@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from auth import get_current_user
 from db import get_connection, GENERATED_DIR, WORKS_DIR
 from services.asset_access import generated_asset
+from services.job_concurrency import limit_image_jobs
 from poster_design_source import STATIC_DIR as POSTER_DESIGN_STATIC_DIR
 
 STATIC_PREFIX = "/works-static"
@@ -74,6 +75,7 @@ class SaveRequest(BaseModel):
     # 用 alias 避免字段名 "copy" 遮蔽 BaseModel.copy
     copy_data: dict[str, Any] | None = Field(default=None, alias="copy")
     document: dict[str, Any]
+    retained_asset_urls: list[str] = Field(default_factory=list, alias="retainedAssetUrls", max_length=256)
 
 
 # ── URL 校验与资源解析 ───────────────────────────────────
@@ -178,6 +180,7 @@ def _build_staging(
     old_version: str | None,
     document: dict[str, Any],
     request: Request,
+    retained_asset_urls: list[str],
 ) -> tuple[Path, Path, dict[str, Any], dict[str, str]]:
     """在 .staging 中构建新版本，返回目录、改写后的文档和素材 URL 映射。"""
     staging_parent = STAGING_DIR / f"{work_id}.{new_version}.{secrets.token_hex(4)}"
@@ -186,9 +189,10 @@ def _build_staging(
     _register_staging(staging_parent)
     try:
         rewritten = json.loads(json.dumps(document))
-        counter = 0
         name_map: dict[str, str] = {}
-        for url in _collect_asset_urls(rewritten):
+        # Copy images needed by undo/redo even when the saved document no longer uses them.
+        asset_urls = dict.fromkeys([*_collect_asset_urls(rewritten), *retained_asset_urls])
+        for index, url in enumerate(asset_urls):
             prefix, relative = _classify_url(url)
             if prefix == "/works-static/":
                 # PUT 更新：只允许引用本作品、且版本等于当前数据库版本的资源。
@@ -202,11 +206,9 @@ def _build_staging(
                 generated_asset(GENERATED_DIR, src, request)
             if not src.is_file():
                 raise ValueError(f"资源文件不存在：{url}")
-            if url not in name_map:
-                new_name = f"asset_{counter}{src.suffix or '.png'}"
-                name_map[url] = _works_url(work_id, new_version, new_name)
-                counter += 1
-                shutil.copy2(src, version_dir / new_name)
+            new_name = f"asset_{index}{src.suffix or '.png'}"
+            name_map[url] = _works_url(work_id, new_version, new_name)
+            shutil.copy2(src, version_dir / new_name)
         rewritten["canvas"] = dict(rewritten.get("canvas") or {})
         bg = rewritten["canvas"].get("backgroundImage")
         if isinstance(bg, str) and bg in name_map:
@@ -325,7 +327,7 @@ def _cleanup_staging_parent(staging_parent: Path) -> None:
 
 
 # ── 接口 ─────────────────────────────────────────────────
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[Depends(limit_image_jobs)])
 def create_work(request: Request, payload: SaveRequest, user: dict = Depends(get_current_user)):
     _sweep_gc()
     document = _validate_document(payload.document)
@@ -339,7 +341,9 @@ def create_work(request: Request, payload: SaveRequest, user: dict = Depends(get
     )
 
     try:
-        staging_parent, version_dir, rewritten, asset_urls = _build_staging(work_id, new_version, None, document, request)
+        staging_parent, version_dir, rewritten, asset_urls = _build_staging(
+            work_id, new_version, None, document, request, payload.retained_asset_urls,
+        )
     except HTTPException:
         raise
     except Exception as error:
@@ -421,7 +425,7 @@ def get_work(work_id: str, user: dict = Depends(get_current_user)):
     }
 
 
-@router.put("/{work_id}")
+@router.put("/{work_id}", dependencies=[Depends(limit_image_jobs)])
 def update_work(request: Request, work_id: str, payload: SaveRequest, user: dict = Depends(get_current_user)):
     if not _WORK_ID_RE.fullmatch(work_id):
         raise HTTPException(404, "作品不存在。")
@@ -451,7 +455,9 @@ def update_work(request: Request, work_id: str, payload: SaveRequest, user: dict
         )
 
         try:
-            staging_parent, version_dir, rewritten, asset_urls = _build_staging(work_id, new_version, old_version, document, request)
+            staging_parent, version_dir, rewritten, asset_urls = _build_staging(
+                work_id, new_version, old_version, document, request, payload.retained_asset_urls,
+            )
         except StaleResourceError:
             raise HTTPException(409, "作品已被更新，请刷新后重试。")
         except HTTPException:

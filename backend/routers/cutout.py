@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
-from PIL import Image
+from PIL import Image, ImageOps
 
 from cloud_persistence import save_job
 from cutout_refinement import refine_cutout_with_masks, save_cutout_variants
@@ -104,7 +104,7 @@ def create_cutout_router(
                     Image.open(io.BytesIO(keep_mask.file.read())) as opened_keep, \
                     Image.open(io.BytesIO(erase_mask.file.read())) as opened_erase:
                 refined = refine_cutout_with_masks(
-                    opened_source.copy(),
+                    ImageOps.exif_transpose(opened_source),
                     opened_auto.copy(),
                     opened_keep.copy(),
                     opened_erase.copy(),

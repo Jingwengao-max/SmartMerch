@@ -50,11 +50,7 @@ function maskContext(canvas: HTMLCanvasElement | null) {
 function clearMask(canvas: HTMLCanvasElement | null) {
   const context = maskContext(canvas)
   if (!canvas || !context) return
-  context.save()
-  context.globalCompositeOperation = 'source-over'
-  context.fillStyle = '#000'
-  context.fillRect(0, 0, canvas.width, canvas.height)
-  context.restore()
+  context.clearRect(0, 0, canvas.width, canvas.height)
 }
 
 function drawCheckerboard(context: CanvasRenderingContext2D, width: number, height: number) {
@@ -236,7 +232,19 @@ function maskBlob(canvas: HTMLCanvasElement | null): Promise<Blob> {
       reject(new Error('笔刷蒙版尚未初始化'))
       return
     }
-    canvas.toBlob((blob) => {
+    // The preview uses brush opacity. The API expects a black-and-white mask.
+    const flattened = document.createElement('canvas')
+    flattened.width = canvas.width
+    flattened.height = canvas.height
+    const context = flattened.getContext('2d')
+    if (!context) {
+      reject(new Error('无法生成笔刷蒙版'))
+      return
+    }
+    context.fillStyle = '#000'
+    context.fillRect(0, 0, flattened.width, flattened.height)
+    context.drawImage(canvas, 0, 0)
+    flattened.toBlob((blob) => {
       if (blob) resolve(blob)
       else reject(new Error('无法生成笔刷蒙版'))
     }, 'image/png')

@@ -14,6 +14,7 @@ export type AuthStatus = 'initializing' | 'guest' | 'authed'
 /** 待保存的作品快照：未登录时暂存，登录成功后自动续存。 */
 export interface PendingSave {
   document: PosterDocument
+  retainedAssetUrls: string[]
   title?: string
   style?: string | null
   copy?: CopyVariant

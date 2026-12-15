@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
@@ -10,6 +11,57 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from layout_engine import load_font
 from text_layout import measure_text_layout, measure_vertical_text_layout
+
+_MAX_EDGE = 4096
+_MAX_IMAGE_PIXELS = 12_000_000
+_MAX_DOCUMENT_PIXELS = 96_000_000
+_MAX_LAYERS = 256
+_MAX_FONT_SIZE = 1024
+
+
+def _checked_pixels(width: int, height: int) -> int:
+    pixels = width * height
+    if not (1 <= width <= _MAX_EDGE and 1 <= height <= _MAX_EDGE) or pixels > _MAX_IMAGE_PIXELS:
+        raise ValueError("画布或图层尺寸超出渲染限制。")
+    return pixels
+
+
+def _layer_dimensions(element: dict[str, Any]) -> tuple[int, int]:
+    return (
+        max(1, round(float(element["width"]))),
+        max(1, round(float(element["height"]))),
+    )
+
+
+def _validate_render_dimensions(
+    size: tuple[int, int], elements: list[dict[str, Any]],
+) -> None:
+    pixels = _checked_pixels(*size)
+    if len(elements) > _MAX_LAYERS:
+        raise ValueError("图层数量超出渲染限制。")
+    for element in elements:
+        width, height = _layer_dimensions(element)
+        if element["type"] == "shape" and element.get("shape") == "soft-shadow":
+            blur = int(element.get("blur", 20))
+            if blur < 0:
+                raise ValueError("阴影模糊半径必须为非负数。")
+            width += blur * 4
+            height += blur * 4
+        if element["type"] == "text" and int(element.get("fontSize", 40)) > _MAX_FONT_SIZE:
+            raise ValueError("字号超出渲染限制。")
+        pixels += _checked_pixels(width, height)
+        rotation = float(element.get("rotation", 0)) % 360
+        if rotation in (90, 270):
+            pixels += width * height
+        elif rotation not in (0, 180):
+            angle = math.radians(rotation)
+            sine, cosine = abs(math.sin(angle)), abs(math.cos(angle))
+            pixels += _checked_pixels(
+                math.ceil(width * cosine + height * sine) + 1,
+                math.ceil(width * sine + height * cosine) + 1,
+            )
+        if pixels > _MAX_DOCUMENT_PIXELS:
+            raise ValueError("图层总像素数超出渲染限制。")
 
 
 class PosterRenderer:
@@ -85,6 +137,8 @@ class PosterRenderer:
         resolve_asset = asset_resolver or self.asset_path
         canvas = document["canvas"]
         size = (int(canvas["width"]), int(canvas["height"]))
+        elements = document.get("elements", [])
+        _validate_render_dimensions(size, elements)
         background_url = canvas.get("backgroundImage")
         if background_url:
             with Image.open(resolve_asset(background_url, works_root=works_root)) as opened:
@@ -92,10 +146,9 @@ class PosterRenderer:
         else:
             poster = Image.new("RGBA", size, canvas.get("backgroundColor", "#f8f4f5"))
 
-        for element in sorted(document.get("elements", []), key=lambda item: item.get("zIndex", 0)):
+        for element in sorted(elements, key=lambda item: item.get("zIndex", 0)):
             x, y = round(float(element["x"])), round(float(element["y"]))
-            width = max(1, round(float(element["width"])))
-            height = max(1, round(float(element["height"])))
+            width, height = _layer_dimensions(element)
             if element["type"] == "image":
                 with Image.open(resolve_asset(element["src"], works_root=works_root)) as opened:
                     source_layer = opened.convert("RGBA")

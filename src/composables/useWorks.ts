@@ -30,7 +30,7 @@ function deriveTitle(document: PosterDocument): string | undefined {
 }
 
 /** 发起保存：深拷贝 + 同步 editorDocument + 快照；未登录则暂存并打开登录弹窗。 */
-function requestSave(document: PosterDocument) {
+function requestSave(document: PosterDocument, retainedAssetUrls: string[]) {
   if (state.saving) return
   // 同步：把最新文档写回 editorDocument 并推进 docVersion，确保快照的文档与版本号一致。
   const synced = JSON.parse(JSON.stringify(document)) as PosterDocument
@@ -40,6 +40,7 @@ function requestSave(document: PosterDocument) {
   activeToken = token
   auth.state.pendingSave = {
     document: synced,
+    retainedAssetUrls,
     title: deriveTitle(document),
     style: studio.state.style,
     copy: studio.state.copy,
@@ -72,6 +73,7 @@ async function doSave(token: number) {
       style: pending.style,
       copy: pending.copy,
       document: pending.document,
+      retainedAssetUrls: pending.retainedAssetUrls,
     }
     const result =
       pending.workId === null
