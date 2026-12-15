@@ -83,19 +83,9 @@ def solidify_foreground_interior(
     if not np.any(alpha >= threshold):
         return rgba
 
-    # A small closing joins one-pixel cracks in the segmentation contour
-    # without substantially expanding the silhouette.
-    support = Image.fromarray(
-        np.where(alpha >= threshold, 255, 0).astype(np.uint8),
-        "L",
-    )
-    support = support.filter(ImageFilter.MaxFilter(3)).filter(
-        ImageFilter.MinFilter(3)
-    )
-
     from scipy import ndimage
 
-    supported = np.asarray(support) > 0
+    supported = alpha >= threshold
     filled = ndimage.binary_fill_holes(supported)
     enclosed_holes = filled & ~supported
     repaired_holes = np.zeros_like(supported)
@@ -116,19 +106,18 @@ def solidify_foreground_interior(
             if len(small_labels):
                 repaired_holes = np.isin(labels, small_labels)
 
-    foreground = supported | repaired_holes
     interior = ndimage.binary_erosion(
-        foreground,
+        supported,
         iterations=1,
         border_value=0,
     )
-    if not np.any(interior):
+    if not np.any(interior) and not np.any(repaired_holes):
         return rgba
     # Existing partial-alpha foreground plus repaired small holes become
     # opaque. Larger transparent boundary regions stay untouched.
-    opaque_foreground = interior & (
-        (pixels[..., 3] > 0) | repaired_holes
-    )
+    opaque_foreground = (
+        interior & (pixels[..., 3] > 0)
+    ) | repaired_holes
 
     if source is not None:
         source_rgba = source.convert("RGBA")
