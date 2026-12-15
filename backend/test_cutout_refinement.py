@@ -85,7 +85,7 @@ class CutoutRefinementTests(unittest.TestCase):
         draw = ImageDraw.Draw(image)
         draw.ellipse((20, 20, 279, 279), fill=(110, 80, 70, 150))
         draw.rectangle((140, 80, 146, 86), fill=(0, 0, 0, 0))
-        draw.rectangle((100, 110, 199, 209), fill=(0, 0, 0, 0))
+        draw.rectangle((90, 100, 209, 219), fill=(0, 0, 0, 0))
         source = Image.new("RGBA", image.size, (200, 60, 40, 255))
 
         result = solidify_foreground_interior(image, source)

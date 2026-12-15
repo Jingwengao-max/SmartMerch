@@ -376,15 +376,15 @@ class PosterPipelineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "hollow-product.png"
             output = Path(temporary) / "cutout.png"
-            image = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
+            image = Image.new("RGBA", (400, 400), (0, 0, 0, 0))
             draw = ImageDraw.Draw(image)
-            draw.ellipse((30, 30, 269, 269), fill=(150, 180, 200, 90))
-            draw.ellipse((105, 105, 194, 194), fill=(0, 0, 0, 0))
+            draw.ellipse((20, 20, 379, 379), fill=(150, 180, 200, 90))
+            draw.ellipse((100, 100, 299, 299), fill=(0, 0, 0, 0))
             image.save(source)
             product = cutout(source, output)
             center = product.getpixel((product.width // 2, product.height // 2))
             self.assertEqual(center[3], 0)
-            ring = product.getpixel((product.width // 4, product.height // 2))
+            ring = product.getpixel((product.width // 8, product.height // 2))
             self.assertEqual(ring[3], 255)
             self.assertEqual(product.getpixel((0, 0))[3], 0)
 

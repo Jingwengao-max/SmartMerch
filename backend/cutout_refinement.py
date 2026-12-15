@@ -93,7 +93,7 @@ def solidify_foreground_interior(
     source: Image.Image | None = None,
     *,
     threshold: int = 1,
-    hole_area_ratio: float = 0.05,
+    hole_area_ratio: float = 0.1,
 ) -> Image.Image:
     """Remove partial alpha from the foreground interior while keeping its outer edge.
 
