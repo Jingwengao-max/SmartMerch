@@ -66,7 +66,7 @@ def solidify_foreground_interior(
     source: Image.Image | None = None,
     *,
     threshold: int = 1,
-    hole_area_ratio: float = 0.0005,
+    hole_area_ratio: float = 0.005,
 ) -> Image.Image:
     """Remove partial alpha from the foreground interior while keeping its outer edge.
 
@@ -97,7 +97,7 @@ def solidify_foreground_interior(
         if count:
             areas = np.bincount(labels.ravel())
             max_area = min(
-                4096,
+                16384,
                 max(64, round(rgba.width * rgba.height * hole_area_ratio)),
             )
             small_labels = np.nonzero(
