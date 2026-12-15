@@ -458,6 +458,24 @@ class PosterPipelineTests(unittest.TestCase):
         self.assertEqual(keyed.getpixel((2, 2))[3], 0)
         self.assertEqual(keyed.getpixel((110, 110))[3], 255)
 
+    def test_pure_white_enclosed_backdrop_is_still_removed(self):
+        source = Image.new("RGBA", (220, 220), (255, 255, 255, 255))
+        draw = ImageDraw.Draw(source)
+        draw.ellipse(
+            (35, 25, 184, 194),
+            outline=(90, 90, 90, 255),
+            width=10,
+        )
+
+        keyed, _ = _remove_uniform_background(
+            source,
+            (255, 255, 255),
+        )
+
+        self.assertEqual(keyed.getpixel((110, 110))[3], 0)
+        self.assertEqual(keyed.getpixel((40, 110))[3], 255)
+        self.assertEqual(keyed.getpixel((2, 2))[3], 0)
+
     def test_cutout_can_preserve_full_size_alpha_for_manual_editing(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "product.png"

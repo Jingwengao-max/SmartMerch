@@ -108,33 +108,15 @@ def _remove_uniform_background(
     distance = np.sqrt(np.sum((rgb - background_array) ** 2, axis=-1))
     original_alpha = pixels[..., 3].astype(np.float32)
 
-    # Near-white products can be only a few RGB levels away from a white
-    # backdrop. A global colour threshold therefore punches holes in the
-    # product. Restrict removal to the backdrop component connected to the
-    # canvas border and use a narrow, lower-distance transition.
+    # Exact/near-exact backdrop pixels are always background, including pure
+    # white pockets enclosed by a dark ring, a handle, or separate foreground
+    # parts. Only the softer near-white transition is grown inward from those
+    # pixels, which protects off-white/pale-grey product surfaces.
     core_distance = 6.0
     soft_distance = 30.0
     core = distance <= core_distance
-    labels, count = ndimage.label(
-        core,
-        structure=np.ones((3, 3), dtype=np.uint8),
-    )
-    if count:
-        border_labels = set(
-            int(value)
-            for value in np.unique(np.concatenate((
-                labels[0, :],
-                labels[-1, :],
-                labels[:, 0],
-                labels[:, -1],
-            )))
-            if value
-        )
-        connected_core = np.isin(labels, list(border_labels))
-    else:
-        connected_core = np.zeros(distance.shape, dtype=bool)
     backdrop = ndimage.binary_propagation(
-        connected_core,
+        core,
         mask=distance <= soft_distance,
     )
     feather = np.where(
