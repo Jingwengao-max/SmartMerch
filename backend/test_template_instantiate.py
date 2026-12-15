@@ -48,7 +48,7 @@ class TemplateInstantiateTests(unittest.TestCase):
         self.assertLess(title["fontSize"], title["referenceFontSize"])
         self.assertEqual(title["lineAlignments"], ["justify", "justify"])
         self.assertEqual(title["sourceContent"], "冬日新品")
-        self.assertFalse(title["autoReflow"])
+        self.assertTrue(title["autoReflow"])
         self.assertEqual(title["preferredFontSize"], title["fontSize"])
         body = next(item for item in document["elements"] if item["id"] == "feature")
         self.assertEqual(body["sourceContent"], "层层酥脆 奶香浓郁")
@@ -261,6 +261,26 @@ class TemplateInstantiateTests(unittest.TestCase):
             [3, 3, 3],
         )
         self.assertTrue(text_box_report(title)["fits"])
+
+    def test_manual_title_newlines_are_preserved_without_auto_justification(self):
+        document = instantiate_template(
+            self.template,
+            {
+                "title": "智听\n新体验",
+                "feature": "卖点",
+                "footer": "底部",
+            },
+            product_url="/generated/new_product.png",
+            background_url="/generated/background.jpg",
+        )
+        title = next(
+            item for item in document["elements"]
+            if item.get("id") == "title"
+        )
+        self.assertEqual(title["content"], "智听\n新体验")
+        self.assertEqual(title["sourceContent"], "智听\n新体验")
+        self.assertEqual(title["lineSpacings"], [0.0, 0.0])
+        self.assertEqual(title["lineAlignments"], ["center", "center"])
 
     def test_skips_image_regions_without_extracted_assets(self):
         template = json.loads(json.dumps(self.template))

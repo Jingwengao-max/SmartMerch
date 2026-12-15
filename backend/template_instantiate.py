@@ -224,6 +224,15 @@ def _fit_reference_text(content: str, bbox: tuple[int, int, int, int],
 
 def _fixed_title_lines(content: str) -> list[str]:
     """Split a 1-9 character horizontal title into fixed balanced rows."""
+    explicit_lines = [
+        line.strip()
+        for line in content.splitlines()
+        if line.strip()
+    ]
+    if len(explicit_lines) > 1:
+        # Manual newlines are explicit user intent and must never be rewritten
+        # into the automatic title distribution.
+        return explicit_lines
     compact = re.sub(r"\s+", "", content)[:9]
     counts = {
         1: (1,),
@@ -254,6 +263,9 @@ def _fit_fixed_title_layout(
 ) -> tuple[str, int, int, float, list[float], list[str]]:
     """Fit balanced rows by maximizing font size, then distribute spacing."""
     _, _, width, height = bbox
+    manual_lines = len([
+        line for line in content.splitlines() if line.strip()
+    ]) > 1
     lines = _fixed_title_lines(content)
     if not lines:
         return "", 8, 10, 0.0, [], []
@@ -300,7 +312,12 @@ def _fit_fixed_title_layout(
         gaps = max(1, len(line) - 1)
         line_width = probe.textlength(line, font=font)
         spacings.append(round(max(0.0, (width - line_width) / gaps), 2))
-    if len(lines) == 2 and len(re.sub(r"\s+", "", content)) in {5, 7}:
+    if manual_lines:
+        # Explicit newlines keep their authored layout and do not trigger
+        # automatic per-line justification.
+        spacings = [0.0] * len(lines)
+        alignments = [str(style.get("textAlign", "left"))] * len(lines)
+    elif len(lines) == 2 and len(re.sub(r"\s+", "", content)) in {5, 7}:
         alignments[1] = "left"
         spacings[1] = 0.0
     return "\n".join(lines), best_size, line_height, 0.0, spacings, alignments
@@ -545,7 +562,7 @@ def instantiate_template(template: dict[str, Any], content: dict[str, Any], *,
             element.update({
                 "content": fitted_content,
                 "sourceContent": raw_content,
-                "autoReflow": not is_title,
+                "autoReflow": True,
                 "fontSize": fitted_size,
                 "preferredFontSize": fitted_size,
                 "referenceFontSize": int(

@@ -131,7 +131,16 @@ def generate_assets(directory: Path, product: Image.Image, copy: dict[str, Any],
 
 
 def _wrap(value: str, limit: int) -> str:
-    return "\n".join(value[index:index + limit] for index in range(0, len(value), limit))
+    lines: list[str] = []
+    for paragraph in value.splitlines() or [""]:
+        if not paragraph:
+            lines.append("")
+            continue
+        lines.extend(
+            paragraph[index:index + limit]
+            for index in range(0, len(paragraph), limit)
+        )
+    return "\n".join(lines)
 
 
 def layered_elements(paper_url: str, torn_url: str, product_url: str, product_size: tuple[int, int], recipe: dict[str, Any]) -> list[dict[str, Any]]:
@@ -151,8 +160,8 @@ def layered_elements(paper_url: str, torn_url: str, product_url: str, product_si
         {"id": "collage-torn-sheet", "type": "image", "role": "torn-paper", "src": torn_url, "x": torn_x, "y": 95, "width": 790, "height": 760, "rotation": -recipe["tilt"] * 0.45, "zIndex": 2},
         {"id": "collage-product", "type": "image", "role": "product", "src": product_url, "x": product_x, "y": product_y, "width": product_w, "height": product_h, "rotation": 0, "zIndex": 3},
         {"id": "collage-tape", "type": "shape", "role": "jump-ink", "shape": "rect", "fill": recipe["jumpInk"], "opacity": 0.96, "radius": 0, "x": field_x + 40, "y": 790, "width": 220, "height": 42, "rotation": -5, "zIndex": 4},
-        {"id": "collage-title", "type": "text", "role": "title", "content": recipe["title"], "x": 78, "y": 940, "width": 900, "height": 105, "rotation": 0, "zIndex": 5, "fontSize": 80, "fontWeight": 900, "fontFamily": "sans", "letterSpacing": 1.0, "lineHeight": 92, "color": recipe["blackInk"], "textAlign": "left", "verticalAlign": "top"},
-        {"id": "collage-subtitle", "type": "text", "role": "subtitle", "content": recipe["subtitle"], "x": 80, "y": 1055, "width": 910, "height": 42, "rotation": 0, "zIndex": 5, "fontSize": 20, "fontWeight": 700, "fontFamily": "sans", "letterSpacing": 2.4, "lineHeight": 28, "color": recipe["primaryInk"], "textAlign": "left", "verticalAlign": "top"},
+        {"id": "collage-title", "type": "text", "role": "title", "content": recipe["title"], "sourceContent": recipe["title"], "autoReflow": True, "preferredFontSize": 80, "preferredLineHeight": 92, "preferredLetterSpacing": 1.0, "x": 78, "y": 940, "width": 900, "height": 105, "rotation": 0, "zIndex": 5, "fontSize": 80, "fontWeight": 900, "fontFamily": "sans", "letterSpacing": 1.0, "lineHeight": 92, "color": recipe["blackInk"], "textAlign": "left", "verticalAlign": "top"},
+        {"id": "collage-subtitle", "type": "text", "role": "subtitle", "content": recipe["subtitle"], "sourceContent": recipe["subtitle"], "autoReflow": True, "preferredFontSize": 20, "preferredLineHeight": 28, "preferredLetterSpacing": 2.4, "x": 80, "y": 1055, "width": 910, "height": 42, "rotation": 0, "zIndex": 5, "fontSize": 20, "fontWeight": 700, "fontFamily": "sans", "letterSpacing": 2.4, "lineHeight": 28, "color": recipe["primaryInk"], "textAlign": "left", "verticalAlign": "top"},
         {"id": "collage-description", "type": "text", "role": "intro", "content": _wrap(recipe["description"], 18), "sourceContent": recipe["description"], "autoReflow": True, "preferredFontSize": 25, "preferredLineHeight": 38, "preferredLetterSpacing": 0.2, "x": 80, "y": 1135, "width": 570, "height": 150, "rotation": 0, "zIndex": 5, "fontSize": 25, "fontWeight": 400, "fontFamily": "serif", "letterSpacing": 0.2, "lineHeight": 38, "color": recipe["blackInk"], "textAlign": "left", "verticalAlign": "top"},
         {"id": "collage-facts", "type": "text", "role": "sellingPoint", "content": f"01  {facts[0]}\n02  {facts[1]}\n03  {facts[2]}", "sourceContent": f"01  {facts[0]}\n02  {facts[1]}\n03  {facts[2]}", "autoReflow": False, "preferredFontSize": 18, "preferredLineHeight": 39, "preferredLetterSpacing": 0.7, "x": 710, "y": 1135, "width": 300, "height": 145, "rotation": 0, "zIndex": 5, "fontSize": 18, "fontWeight": 700, "fontFamily": "sans", "letterSpacing": 0.7, "lineHeight": 39, "color": recipe["blackInk"], "textAlign": "left", "verticalAlign": "top"},
         {"id": "collage-rule", "type": "shape", "role": "rule", "shape": "rect", "fill": recipe["blackInk"], "opacity": 1, "radius": 0, "x": 80, "y": 1325, "width": 930, "height": 2, "rotation": 0, "zIndex": 5},

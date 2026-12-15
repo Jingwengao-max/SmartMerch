@@ -432,7 +432,13 @@ function startResize(
     element.y = y
     element.width = width
     element.height = height
-    if (element.type === 'text') reflowTextElementToBox(element)
+    if (element.type === 'text') {
+      const reflowAxisChanged = element.writingMode === 'vertical'
+        ? height !== originHeight
+        : width !== originWidth
+      if (reflowAxisChanged) reflowTextElementToBox(element)
+      else fitTextElementToBox(element)
+    }
     guides.value = []
   }
   const end = () => {
@@ -534,7 +540,7 @@ function editField(key: keyof PosterElement, value: string) {
     }
   } else if (key === 'content') {
     selected.value.sourceContent = String(nextValue)
-    selected.value.autoReflow = !isTitleElement(selected.value)
+    selected.value.autoReflow = true
     selected.value.content = String(nextValue)
   } else {
     ;(selected.value as Record<string, unknown>)[key] = nextValue
@@ -554,11 +560,15 @@ function editField(key: keyof PosterElement, value: string) {
         }
       }
     } else if (
-      ['content', 'width', 'height', 'fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'writingMode']
+      ['content', 'fontFamily', 'fontSize', 'fontWeight', 'textAlign', 'writingMode']
         .includes(String(key))
+      || (key === 'width' && selected.value.writingMode !== 'vertical')
+      || (key === 'height' && selected.value.writingMode === 'vertical')
     ) {
       reflowTextElementToBox(selected.value)
-    } else {
+    } else if (
+      ['width', 'height', 'lineHeight', 'letterSpacing'].includes(String(key))
+    ) {
       fitTextElementToBox(selected.value)
     }
   }
@@ -1082,6 +1092,7 @@ onBeforeUnmount(() => {
                 writingMode: 'vertical-rl',
                 textOrientation: 'upright',
                 lineHeight: element.lineHeight ? `${element.lineHeight * scale}px` : undefined,
+                letterSpacing: `${(element.letterSpacing || 0) * scale}px`,
                 textAlign: element.textAlign || 'left',
               }"
             >{{ element.content }}</div>

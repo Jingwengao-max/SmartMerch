@@ -77,27 +77,30 @@ def typography_elements(recipe: dict[str, Any]) -> list[dict[str, Any]]:
         note_rect = (620, 365, 360, 160)
         align = "right"
     def wrap_chars(value: str, limit: float) -> str:
-        value = value.strip()
-        lines: list[str] = []
-        current = ""
-        current_units = 0.0
-        for character in value:
-            if character.isspace():
-                units = 0.35
-            elif unicodedata.east_asian_width(character) in {"W", "F"}:
-                units = 1.0
-            else:
-                units = 0.55
-            if current and current_units + units > limit:
-                lines.append(current.rstrip())
-                current = character.lstrip()
-                current_units = 0.0 if not current else units
-            else:
-                current += character
-                current_units += units
-        if current:
-            lines.append(current.rstrip())
-        return "\n".join(lines)
+        output: list[str] = []
+        for paragraph in value.strip().splitlines() or [""]:
+            if not paragraph:
+                output.append("")
+                continue
+            current = ""
+            current_units = 0.0
+            for character in paragraph:
+                if character.isspace():
+                    units = 0.35
+                elif unicodedata.east_asian_width(character) in {"W", "F"}:
+                    units = 1.0
+                else:
+                    units = 0.55
+                if current and current_units + units > limit:
+                    output.append(current.rstrip())
+                    current = character.lstrip()
+                    current_units = 0.0 if not current else units
+                else:
+                    current += character
+                    current_units += units
+            if current:
+                output.append(current.rstrip())
+        return "\n".join(output)
 
     phrase = recipe["shortText"] or recipe["theme"]
     note = recipe.get("note") or f"A quiet object note about {recipe['theme']}."
@@ -107,7 +110,7 @@ def typography_elements(recipe: dict[str, Any]) -> list[dict[str, Any]]:
             # 62px CJK serif glyphs plus tracking need roughly 64px each.
             # Nine characters stay safely inside a 650px editor/export box.
             "content": wrap_chars(phrase, 9), "sourceContent": phrase,
-            "autoReflow": False, "preferredFontSize": 62,
+            "autoReflow": True, "preferredFontSize": 62,
             "preferredLineHeight": 72, "preferredLetterSpacing": 1.2,
             "x": phrase_rect[0], "y": phrase_rect[1],
             "width": phrase_rect[2], "height": phrase_rect[3],

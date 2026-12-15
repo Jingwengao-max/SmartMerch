@@ -277,6 +277,10 @@ def _text_element(element_id: str, role: str, content: str, rect: tuple[int, int
     x, y, width, height = rect
     return {
         "id": element_id, "type": "text", "role": role, "content": content,
+        "sourceContent": content, "autoReflow": True,
+        "preferredFontSize": font_size,
+        "preferredLineHeight": round(font_size * 1.18),
+        "preferredLetterSpacing": 0.0,
         "x": x, "y": y, "width": width, "height": height,
         "fontSize": font_size, "fontWeight": weight, "color": color,
         "textAlign": align, "verticalAlign": vertical_align, "rotation": 0, "zIndex": z_index,
@@ -482,6 +486,13 @@ def _visible_length(text: str) -> int:
 
 def _split_fixed_title(text: str) -> list[str]:
     """Apply the fixed 1-9 character headline distribution."""
+    explicit_lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip()
+    ]
+    if len(explicit_lines) > 1 and sum(map(len, explicit_lines)) <= 9:
+        return explicit_lines
     compact = re.sub(r"\s+", "", text)
     target_counts = {
         1: (1,),
@@ -566,21 +577,10 @@ def _split_title(text: str, line_count: int = 3,
                  max_line_chars: int | None = None) -> list[str]:
     """按语义和原始顺序分行，并保证行字数自上而下不增加。"""
     explicit_lines = [line.strip() for line in text.splitlines() if line.strip()]
-    explicit_lengths = [_visible_length(line) for line in explicit_lines]
-    if (
-        len(explicit_lines) > 1
-        and len(explicit_lines) <= line_count
-        and (
-            max_line_chars is None
-            or all(length <= max_line_chars for length in explicit_lengths)
-        )
-        and all(
-            explicit_lengths[index] >= explicit_lengths[index + 1]
-            for index in range(len(explicit_lengths) - 1)
-        )
-        and not prefer_fewest_lines
-    ):
-        return explicit_lines[:line_count]
+    if len(explicit_lines) > 1:
+        # A newline supplied by the author is a hard paragraph break. Automatic
+        # wrapping may change, but explicit line breaks must not be merged away.
+        return explicit_lines
 
     tokens, separator = _semantic_tokens(re.sub(r"\s+", " ", text).strip())
     return _partition_semantic(
@@ -608,7 +608,24 @@ def _auto_fit_text(text: str, rect: tuple[int, int, int, int], start: int, minim
                    weight: int, family: str | None, max_lines: int) -> tuple[str, int, int]:
     """优先保持单行；空间不足时再按词义均衡拆行，最多 max_lines 行。"""
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-    cleaned = re.sub(r"\s+", " ", text).strip()
+    explicit_lines = [
+        re.sub(r"[ \t]+", " ", line).strip()
+        for line in text.splitlines()
+        if line.strip()
+    ]
+    if len(explicit_lines) > 1:
+        lines = explicit_lines
+        for size in range(start, minimum - 1, -2):
+            font = load_font(size, weight, family)
+            line_height = round(size * 1.05)
+            widths = [probe.textlength(line, font=font) for line in lines]
+            if (
+                max(widths or [0]) <= rect[2] * 0.96
+                and line_height * len(lines) <= rect[3] * 0.96
+            ):
+                return "\n".join(lines), size, line_height
+        return "\n".join(lines), minimum, round(minimum * 1.05)
+    cleaned = re.sub(r"[ \t]+", " ", text).strip()
     for line_count in range(1, max(1, max_lines) + 1):
         lines = _split_title(cleaned, line_count)
         for size in range(start, minimum - 1, -2):
@@ -652,8 +669,15 @@ def layout_fixed_title(text: str, frame_width: int, start: int = 420,
                        line_height_ratio: float = 1.08,
                        two_line_height_ratio: float = 1.18) -> dict[str, Any]:
     """Lay out a title independently from the full poster pipeline."""
+    manual_lines = len([
+        line for line in text.splitlines() if line.strip()
+    ]) > 1
     compact = re.sub(r"\s+", "", text)[:9]
-    lines = _split_fixed_title(compact)
+    lines = (
+        [line.strip() for line in text.splitlines() if line.strip()]
+        if manual_lines
+        else _split_fixed_title(compact)
+    )
     if not lines:
         return {
             "content": "", "lines": [], "fontSize": minimum,
@@ -673,7 +697,10 @@ def layout_fixed_title(text: str, frame_width: int, start: int = 420,
         gaps = max(1, len(line) - 1)
         line_width = probe.textlength(line, font=measure_font)
         line_spacings.append(round(max(0.0, (frame_width - line_width) / gaps), 2))
-    if len(lines) == 2 and len(compact) in {5, 7}:
+    if manual_lines:
+        line_spacings = [0.0] * len(lines)
+        line_alignments = []
+    elif len(lines) == 2 and len(compact) in {5, 7}:
         line_alignments[1] = "left"
         line_spacings[1] = 0.0
     return {
@@ -970,12 +997,8 @@ def create_document(job_id: str, product_url: str, background_url: str,
             if family:
                 element["fontFamily"] = family
             element.update(extras)
-            role = str(field.get("role", key))
             element["sourceContent"] = source_content
-            element["autoReflow"] = bool(
-                not field.get("lines")
-                and role not in {"title", "heroTitle", "name"}
-            )
+            element["autoReflow"] = True
             element["preferredFontSize"] = int(font_size)
             element["preferredLineHeight"] = int(
                 extras.get("lineHeight") or round(font_size * 1.18)

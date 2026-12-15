@@ -286,7 +286,14 @@ def _prepare_image(
     diagnostics: dict[str, Any] | None = None,
 ) -> Image.Image | None:
     cutout = _transparent_cutout(payload, diagnostics)
-    cutout = solidify_foreground_interior(cutout, payload)
+    # Decoration silhouettes may legitimately contain enclosed openings,
+    # such as a ring or a handle. Restore weak foreground alpha without
+    # painting over fully transparent openings.
+    cutout = solidify_foreground_interior(
+        cutout,
+        payload,
+        fill_holes=False,
+    )
     bbox = cutout.getchannel("A").getbbox()
     if not bbox:
         if diagnostics is not None:
@@ -395,13 +402,17 @@ def _generation_prompt(
             "禁止铁艺框架、金属镂空框、装饰边框、抽象线条、线稿、图标、吊坠造型或其他替代物。",
             "主体必须是静态物体，不要悬浮、无接触支撑、动态平衡或复杂机械结构。",
         ]
-    elif kind == "几何图形":
+    elif kind in {"几何图形", "几何图案"}:
         requirements = [
-            "主体必须是单个简洁几何图形。",
+            "主体必须是单个封闭、有面积的几何图形。",
+            "不能是线条、细线、折线、弧线、波浪线、声波、网格或线稿。",
             "不要扩写成复杂的铁艺雕花、外框或无关装饰。",
         ]
     else:
-        requirements = ["主体必须准确对应指定的唯一对象。"]
+        requirements = [
+            "主体必须是有实体体积、可独立摆放的实际物品。",
+            "不能是抽象线条、弧线、波浪线、声波、光束、轨迹或特效。",
+        ]
     requirements.extend([
         "主体完整，背景必须是单一纯色。",
         DECORATION_NO_TEXT_GUARD,
@@ -409,7 +420,6 @@ def _generation_prompt(
         DECORATION_PROMPT_GUARD,
         "背景只能是一个与主体明显区分的均匀纯色。",
         "不得出现透明底、渐变、纹理、地面、投影、倒影或额外物体。",
-        "细线必须连续，镂空和网眼内部保持为同一背景色。",
         "主体居中，占画面面积约 30% 到 70%，保留少量安全边距。",
     ])
     product = slot.get("product") if isinstance(slot.get("product"), dict) else {}

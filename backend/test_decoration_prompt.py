@@ -73,6 +73,14 @@ class DecorationPromptTests(unittest.TestCase):
             first_call.kwargs["json"]["messages"][0]["content"],
         )
         self.assertIn(
+            "必须是实际存在的实体物品",
+            first_call.kwargs["json"]["messages"][0]["content"],
+        )
+        self.assertIn(
+            "严禁写线条、细线、直线、折线、弧线、曲线、波浪线、声波",
+            first_call.kwargs["json"]["messages"][0]["content"],
+        )
+        self.assertIn(
             "审核",
             review_call.kwargs["json"]["messages"][0]["content"],
         )
@@ -219,7 +227,8 @@ class DecorationPromptTests(unittest.TestCase):
                 decorations,
                 "智能摄像头",
             )
-        self.assertIn("抽象几何图形", result["decorations"][0]["item"])
+        self.assertIn("封闭、有面积的", result["decorations"][0]["item"])
+        self.assertNotIn("线条", result["decorations"][0]["item"])
 
 
 if __name__ == "__main__":

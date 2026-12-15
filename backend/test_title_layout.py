@@ -92,6 +92,13 @@ class TitleLayoutTests(unittest.TestCase):
         )
         self.assertEqual(name_field["maxChars"], 9)
 
+    def test_manual_title_newlines_are_not_redistributed_or_justified(self):
+        layout = layout_fixed_title("智听\n新体验", 830)
+        self.assertEqual(layout["content"], "智听\n新体验")
+        self.assertEqual(layout["lines"], ["智听", "新体验"])
+        self.assertEqual(layout["lineSpacings"], [0.0, 0.0])
+        self.assertEqual(layout["lineAlignments"], [])
+
     def test_semantic_tokenizer_is_unchanged(self):
         self.assertEqual(
             _semantic_tokens("桌面式智能摄像设备"),

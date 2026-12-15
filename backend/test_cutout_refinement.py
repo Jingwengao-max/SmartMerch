@@ -61,7 +61,8 @@ class CutoutRefinementTests(unittest.TestCase):
 
         result = solidify_foreground_interior(image, source)
 
-        self.assertEqual(result.getpixel((60, 60))[3], 0)
+        self.assertEqual(result.getpixel((60, 60))[3], 255)
+        self.assertEqual(result.getpixel((60, 60))[:3], (200, 60, 40))
         self.assertEqual(result.getpixel((35, 35))[3], 255)
         self.assertEqual(result.getpixel((35, 35))[:3], (200, 60, 40))
         self.assertEqual(result.getpixel((0, 0))[3], 0)

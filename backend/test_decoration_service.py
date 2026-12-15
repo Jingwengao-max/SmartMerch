@@ -262,7 +262,8 @@ class DecorationServiceTests(unittest.TestCase):
             DECORATION_NO_TEXT_GUARD,
         )
         self.assertIn("背景只能是一个与主体明显区分的均匀纯色", requirements)
-        self.assertIn("镂空和网眼内部保持为同一背景色", requirements)
+        self.assertNotIn("细线必须连续", requirements)
+        self.assertNotIn("镂空和网眼内部保持为同一背景色", requirements)
         self.assertIn("不得出现透明底、渐变", requirements)
         self.assertIn("投影、倒影", requirements)
         self.assertNotIn("#00FF00", prompt_text)
@@ -271,6 +272,19 @@ class DecorationServiceTests(unittest.TestCase):
             spec["参考配色"]["来源"],
             "模板解析得到的配色",
         )
+
+    def test_geometric_pattern_prompt_requires_closed_area_and_forbids_lines(self):
+        prompt_text = _generation_prompt(
+            "折线",
+            ["#222222", "#ffffff"],
+            1.0,
+            kind="几何图案",
+        )
+        spec = json.loads(prompt_text.split("\n", 1)[1])
+        requirements = "\n".join(spec["硬性要求"])
+        self.assertIn("封闭、有面积的几何图形", requirements)
+        self.assertIn("不能是线条", requirements)
+        self.assertNotIn("细线必须连续", requirements)
 
     def test_real_item_prompt_puts_subject_and_kind_before_background_rules(self):
         prompt_text = _generation_prompt(

@@ -11,7 +11,6 @@ export interface TextBoxFit {
   lineHeight: number
 }
 
-const FIXED_TITLE_ROLES = new Set(['title', 'heroTitle', 'name'])
 let context: CanvasRenderingContext2D | null = null
 
 function measurementContext() {
@@ -19,15 +18,6 @@ function measurementContext() {
   if (typeof document === 'undefined') return null
   context = document.createElement('canvas').getContext('2d')
   return context
-}
-
-function isFixedTextLayout(element: PosterElement) {
-  const role = String(element.role || '').replace(/-(?:shadow|emboss)$/, '')
-  return (
-    FIXED_TITLE_ROLES.has(role)
-    || element.autoReflow === false
-    || element.writingMode === 'vertical'
-  )
 }
 
 function prepareTextMetrics(element: PosterElement) {
@@ -149,6 +139,64 @@ function wrapSourceContent(
     .join('\n')
 }
 
+function measureVerticalColumnHeight(
+  canvas: CanvasRenderingContext2D,
+  text: string,
+  fontSize: number,
+  letterSpacing: number,
+) {
+  let height = 0
+  for (const character of Array.from(text)) {
+    if (height > 0) height += letterSpacing
+    const metrics = canvas.measureText(character)
+    height += Math.max(
+      fontSize,
+      (metrics.actualBoundingBoxAscent || fontSize * 0.8)
+        + (metrics.actualBoundingBoxDescent || fontSize * 0.2),
+    )
+  }
+  return height
+}
+
+function wrapVerticalSource(
+  source: string,
+  canvas: CanvasRenderingContext2D,
+  element: PosterElement,
+  fontSize: number,
+  letterSpacing: number,
+  boxHeight: number,
+) {
+  applyFont(canvas, element, fontSize)
+  return source
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .flatMap((paragraph) => {
+      if (!paragraph) return ['']
+      const columns: string[] = []
+      let current = ''
+      for (const character of Array.from(paragraph)) {
+        const candidate = current + character
+        if (
+          current
+          && measureVerticalColumnHeight(
+            canvas,
+            candidate,
+            fontSize,
+            letterSpacing,
+          ) > boxHeight
+        ) {
+          columns.push(current)
+          current = character
+        } else {
+          current = candidate
+        }
+      }
+      if (current || !columns.length) columns.push(current)
+      return columns
+    })
+    .join('\n')
+}
+
 /**
  * Recover unwrapped copy for legacy works saved before sourceContent existed.
  * Only lines that nearly fill the frame are joined, so short deliberate line
@@ -156,7 +204,7 @@ function wrapSourceContent(
  */
 function inferLegacySource(element: PosterElement) {
   const content = String(element.content || '')
-  if (isFixedTextLayout(element) || !content.includes('\n')) return content
+  if (element.writingMode === 'vertical' || !content.includes('\n')) return content
   const canvas = measurementContext()
   if (!canvas) return content.replace(/\n+/g, ' ')
   const fontSize = Math.max(1, Number(
@@ -302,6 +350,7 @@ function measure(
 export function fitTextElementToBox(
   element: PosterElement,
   minimumFontSize = 4,
+  forceFit = false,
 ): TextBoxFit {
   prepareTextMetrics(element)
   const originalSize = Math.max(
@@ -312,7 +361,7 @@ export function fitTextElementToBox(
     element.preferredLineHeight ?? element.lineHeight ?? originalSize * 1.18,
   )
   const originalSpacing = Number(
-    element.preferredLetterSpacing ?? element.letterSpacing ?? 0,
+    element.letterSpacing ?? element.preferredLetterSpacing ?? 0,
   )
   const originalLineSpacings = (element.lineSpacings || []).map(Number)
   element.fontSize = originalSize
@@ -325,7 +374,7 @@ export function fitTextElementToBox(
     originalSpacing,
     originalLineSpacings,
   )
-  if (element.preserveReferenceFontSize) {
+  if (element.preserveReferenceFontSize && !forceFit) {
     element.textFit = last
     return last
   }
@@ -377,53 +426,121 @@ export function reflowTextElementToBox(
     throw new Error('reflowTextElementToBox only accepts text elements')
   }
   prepareTextMetrics(element)
-  if (isFixedTextLayout(element)) return fitTextElementToBox(element, minimumFontSize)
-
   if (element.sourceContent === undefined) {
     element.sourceContent = inferLegacySource(element)
   }
-  if (element.autoReflow === undefined) element.autoReflow = true
+  element.autoReflow = true
 
-  const fontSize = Math.max(
+  const preferredSize = Math.max(
     minimumFontSize,
     Number(element.preferredFontSize ?? element.fontSize ?? 40),
   )
-  const letterSpacing = Number(
+  const preferredLineHeight = Number(
+    element.preferredLineHeight ?? element.lineHeight ?? preferredSize * 1.18,
+  )
+  const preferredSpacing = Number(
     element.preferredLetterSpacing ?? element.letterSpacing ?? 0,
   )
   const boxWidth = Math.max(1, Number(element.width || 1))
+  const boxHeight = Math.max(1, Number(element.height || 1))
   const canvas = measurementContext()
+  element.fontSize = preferredSize
+  element.lineHeight = preferredLineHeight
+  element.letterSpacing = preferredSpacing
+  delete element.lineSpacings
+  delete element.lineAlignments
+
   if (canvas) {
-    const previous = String(element.content || '')
-    const next = wrapSourceContent(
-      String(element.sourceContent || ''),
-      canvas,
+    const source = String(element.sourceContent || '')
+    element.content = element.writingMode === 'vertical'
+      ? wrapVerticalSource(
+          source,
+          canvas,
+          element,
+          preferredSize,
+          preferredSpacing,
+          boxHeight,
+        )
+      : wrapSourceContent(
+          source,
+          canvas,
+          element,
+          preferredSize,
+          preferredSpacing,
+          boxWidth,
+        )
+  }
+  fitTextElementToBox(element, minimumFontSize, true)
+
+  // If the preferred size had to shrink to satisfy the box height, re-wrap at
+  // the final size so free characters move up instead of leaving stale rows.
+  if (canvas && element.fontSize !== preferredSize) {
+    const fittedSpacing = preferredSpacing * (element.fontSize / preferredSize)
+    element.letterSpacing = fittedSpacing
+    const source = String(element.sourceContent || '')
+    element.content = element.writingMode === 'vertical'
+      ? wrapVerticalSource(
+          source,
+          canvas,
+          element,
+          element.fontSize,
+          fittedSpacing,
+          boxHeight,
+        )
+      : wrapSourceContent(
+          source,
+          canvas,
+          element,
+          element.fontSize,
+          fittedSpacing,
+          boxWidth,
+        )
+    const fitted = measure(
       element,
-      fontSize,
-      letterSpacing,
-      boxWidth,
+      element.fontSize,
+      Number(element.lineHeight || preferredLineHeight),
+      fittedSpacing,
+      [],
     )
-    element.content = next
-    if (previous !== next) {
-      delete element.lineSpacings
-      delete element.lineAlignments
+    element.textFit = fitted
+  }
+
+  // Multi-line text keeps its normal spacing until the copy truly fits on
+  // one line. Once it does, widening the frame expands letter spacing along
+  // the text direction to keep the single line aligned with both frame edges.
+  const lines = String(element.content || '').split('\n')
+  let spacing = preferredSpacing
+  if (canvas && lines.length === 1) {
+    const line = lines[0] || ''
+    const count = Array.from(line).length
+    if (count > 1) {
+      const natural = element.writingMode === 'vertical'
+        ? measureVerticalColumnHeight(canvas, line, element.fontSize || preferredSize, 0)
+        : measureCanvasLine(canvas, line, 0)
+      const span = element.writingMode === 'vertical'
+        ? Math.max(0, Number(element.height || 0))
+        : Math.max(0, Number(element.width || 0))
+      spacing = Math.max(0, (span - natural) / (count - 1))
     }
   }
-  return fitTextElementToBox(element, minimumFontSize)
+  element.letterSpacing = spacing
+  element.textFit = measure(
+    element,
+    Number(element.fontSize || preferredSize),
+    Number(element.lineHeight || preferredLineHeight),
+    spacing,
+    [],
+  )
+  return element.textFit
 }
 
 export function normalizeTextElements(elements: PosterElement[]) {
   for (const element of elements) {
     if (element.type !== 'text') continue
     prepareTextMetrics(element)
-    if (
-      element.autoReflow === true
-      && element.sourceContent !== undefined
-      && element.writingMode !== 'vertical'
-    ) {
-      reflowTextElementToBox(element)
-    } else {
-      fitTextElementToBox(element)
-    }
+    // Keep the generated initial layout untouched. Reflow starts only after
+    // the user changes the content or geometry, so automatic line breaks
+    // inserted by the generator are never mistaken for manual newlines.
+    fitTextElementToBox(element)
   }
 }
