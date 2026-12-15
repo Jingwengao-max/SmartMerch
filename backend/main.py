@@ -98,14 +98,54 @@ def _remove_uniform_background(
     image: Image.Image,
     background: tuple[int, int, int],
 ) -> tuple[Image.Image, int]:
-    """Chroma-key a studio backdrop and decontaminate semi-transparent edges."""
+    """Remove only backdrop connected to the border, preserving near-white objects."""
+    from scipy import ndimage
+
     rgba = image.convert("RGBA")
     pixels = np.asarray(rgba, dtype=np.uint8).copy()
     rgb = pixels[..., :3].astype(np.int32)
     background_array = np.asarray(background, dtype=np.int32)
     distance = np.sqrt(np.sum((rgb - background_array) ** 2, axis=-1))
     original_alpha = pixels[..., 3].astype(np.float32)
-    feather = np.clip((distance - 28.0) / 52.0, 0.0, 1.0)
+
+    # Near-white products can be only a few RGB levels away from a white
+    # backdrop. A global colour threshold therefore punches holes in the
+    # product. Restrict removal to the backdrop component connected to the
+    # canvas border and use a narrow, lower-distance transition.
+    core_distance = 6.0
+    soft_distance = 30.0
+    core = distance <= core_distance
+    labels, count = ndimage.label(
+        core,
+        structure=np.ones((3, 3), dtype=np.uint8),
+    )
+    if count:
+        border_labels = set(
+            int(value)
+            for value in np.unique(np.concatenate((
+                labels[0, :],
+                labels[-1, :],
+                labels[:, 0],
+                labels[:, -1],
+            )))
+            if value
+        )
+        connected_core = np.isin(labels, list(border_labels))
+    else:
+        connected_core = np.zeros(distance.shape, dtype=bool)
+    backdrop = ndimage.binary_propagation(
+        connected_core,
+        mask=distance <= soft_distance,
+    )
+    feather = np.where(
+        backdrop,
+        np.clip(
+            (distance - core_distance) / (soft_distance - core_distance),
+            0.0,
+            1.0,
+        ),
+        1.0,
+    )
     next_alpha = np.rint(original_alpha * feather)
     alpha_fraction = (next_alpha / 255.0)[..., None]
     source_rgb = pixels[..., :3].astype(np.float32)

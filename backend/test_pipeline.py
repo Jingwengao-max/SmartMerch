@@ -11,6 +11,7 @@ from layout_engine import extract_product_features, load_templates, make_candida
 from main import (
     _detect_border_background,
     _needs_background_removal,
+    _remove_uniform_background,
     _run_rembg,
     _soften_alpha_edges,
     cutout,
@@ -436,6 +437,26 @@ class PosterPipelineTests(unittest.TestCase):
             self.assertEqual(product.size, (200, 180))
             self.assertEqual(product.getpixel((1, 1))[3], 0)
             self.assertEqual(product.getpixel((100, 90))[3], 255)
+
+    def test_near_white_product_interior_survives_white_backdrop_keying(self):
+        source = Image.new("RGBA", (220, 220), (255, 255, 255, 255))
+        draw = ImageDraw.Draw(source)
+        draw.rounded_rectangle(
+            (45, 35, 174, 184),
+            radius=18,
+            fill=(247, 247, 247, 255),
+            outline=(130, 130, 130, 255),
+            width=4,
+        )
+
+        keyed, removed = _remove_uniform_background(
+            source,
+            (255, 255, 255),
+        )
+
+        self.assertGreater(removed, 0)
+        self.assertEqual(keyed.getpixel((2, 2))[3], 0)
+        self.assertEqual(keyed.getpixel((110, 110))[3], 255)
 
     def test_cutout_can_preserve_full_size_alpha_for_manual_editing(self):
         with tempfile.TemporaryDirectory() as temporary:
