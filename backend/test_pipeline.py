@@ -371,7 +371,7 @@ class PosterPipelineTests(unittest.TestCase):
             center = product.getpixel((product.width // 2, product.height // 2))
             self.assertEqual(center[3], 255)
 
-    def test_semi_transparent_cutout_restores_cleared_interior_holes(self):
+    def test_semi_transparent_cutout_keeps_internal_boundaries_transparent(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "hollow-product.png"
             output = Path(temporary) / "cutout.png"
@@ -382,7 +382,9 @@ class PosterPipelineTests(unittest.TestCase):
             image.save(source)
             product = cutout(source, output)
             center = product.getpixel((product.width // 2, product.height // 2))
-            self.assertEqual(center[3], 255)
+            self.assertEqual(center[3], 0)
+            ring = product.getpixel((product.width // 4, product.height // 2))
+            self.assertEqual(ring[3], 255)
             self.assertEqual(product.getpixel((0, 0))[3], 0)
 
     def test_transparent_margin_still_runs_background_removal(self):

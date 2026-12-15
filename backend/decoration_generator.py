@@ -286,14 +286,7 @@ def _prepare_image(
     diagnostics: dict[str, Any] | None = None,
 ) -> Image.Image | None:
     cutout = _transparent_cutout(payload, diagnostics)
-    # Decoration silhouettes may legitimately contain enclosed openings,
-    # such as a ring or a handle. Restore weak foreground alpha without
-    # painting over fully transparent openings.
-    cutout = solidify_foreground_interior(
-        cutout,
-        payload,
-        fill_holes=False,
-    )
+    cutout = solidify_foreground_interior(cutout, payload)
     bbox = cutout.getchannel("A").getbbox()
     if not bbox:
         if diagnostics is not None:

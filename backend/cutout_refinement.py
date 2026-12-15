@@ -66,15 +66,14 @@ def solidify_foreground_interior(
     source: Image.Image | None = None,
     *,
     threshold: int = 1,
-    fill_holes: bool = True,
 ) -> Image.Image:
     """Remove partial alpha from the foreground interior while keeping its outer edge.
 
-    Segmentation and colour keying often leave pixels inside an object
-    partially transparent or cleared completely even though the object is not
-    intended to be translucent. The outer silhouette is flood-filled from the
-    canvas border so the entire enclosed object body becomes opaque; only the
-    one-pixel rim is left untouched for antialiasing.
+    Segmentation and colour keying often leave foreground pixels partially
+    transparent even though the object is not intended to be translucent.
+    Existing foreground is solidified, while fully transparent areas-—including
+    holes inside rings, handles and multi-boundary shapes-remain transparent.
+    The one-pixel rim is left untouched for antialiasing.
     """
     rgba = image.convert("RGBA")
     pixels = np.asarray(rgba, dtype=np.uint8).copy()
@@ -94,48 +93,27 @@ def solidify_foreground_interior(
 
     from scipy import ndimage
 
-    # Filling holes gives the full object body. Eroding one pixel keeps the
-    # original soft alpha at the boundary for antialiasing.
     supported = np.asarray(support) > 0
-    filled = (
-        ndimage.binary_fill_holes(supported)
-        if fill_holes
-        else supported
-    )
     interior = ndimage.binary_erosion(
-        filled,
+        supported,
         iterations=1,
         border_value=0,
     )
     if not np.any(interior):
         return rgba
-    # Every pixel enclosed by the outer silhouette belongs to the object.
-    # Manual erase is applied later by the refinement pipeline, so explicit
-    # user erasures are not filled back in here.
-    opaque_foreground = interior if fill_holes else interior & (pixels[..., 3] > 0)
+    # Only pixels already belonging to foreground are made opaque. Fully
+    # transparent interior boundaries stay transparent.
+    opaque_foreground = interior & (pixels[..., 3] > 0)
 
     if source is not None:
         source_rgba = source.convert("RGBA")
         if source_rgba.size != rgba.size:
             source_rgba = source_rgba.resize(rgba.size, Image.Resampling.LANCZOS)
         source_pixels = np.asarray(source_rgba, dtype=np.uint8)
-        # Restore original RGB only where alpha was weakened or removed by
+        # Restore original RGB only where alpha was weakened by
         # segmentation/keying, so fully opaque pixels keep decontaminated RGB.
         restore = opaque_foreground & (pixels[..., 3] < 250)
         pixels[restore, :3] = source_pixels[restore, :3]
-    else:
-        cleared = opaque_foreground & (pixels[..., 3] == 0)
-        if np.any(cleared):
-            nearest = ndimage.distance_transform_edt(
-                pixels[..., 3] == 0,
-                return_distances=False,
-                return_indices=True,
-            )
-            pixels[cleared, :3] = pixels[
-                nearest[0][cleared],
-                nearest[1][cleared],
-                :3,
-            ]
 
     pixels[opaque_foreground, 3] = 255
     return Image.fromarray(pixels, "RGBA")
