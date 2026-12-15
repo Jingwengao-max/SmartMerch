@@ -67,6 +67,20 @@ class CutoutRefinementTests(unittest.TestCase):
         self.assertEqual(result.getpixel((0, 0))[3], 0)
         self.assertLess(result.getpixel((60, 20))[3], 255)
 
+    def test_only_small_enclosed_holes_are_repaired(self):
+        image = Image.new("RGBA", (240, 240), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((20, 20, 219, 219), fill=(110, 80, 70, 150))
+        draw.rectangle((95, 85, 101, 91), fill=(0, 0, 0, 0))
+        draw.rectangle((140, 120, 179, 159), fill=(0, 0, 0, 0))
+        source = Image.new("RGBA", image.size, (200, 60, 40, 255))
+
+        result = solidify_foreground_interior(image, source)
+
+        self.assertEqual(result.getpixel((98, 88))[3], 255)
+        self.assertEqual(result.getpixel((160, 140))[3], 0)
+        self.assertEqual(result.getpixel((60, 120))[3], 255)
+
     def test_manual_keep_brush_recovers_missing_translucent_area(self):
         source = Image.new("RGBA", (100, 100), (180, 90, 70, 150))
         automatic = Image.new("RGBA", (100, 100), (180, 90, 70, 0))

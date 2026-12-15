@@ -66,14 +66,16 @@ def solidify_foreground_interior(
     source: Image.Image | None = None,
     *,
     threshold: int = 1,
+    hole_area_ratio: float = 0.0005,
 ) -> Image.Image:
     """Remove partial alpha from the foreground interior while keeping its outer edge.
 
     Segmentation and colour keying often leave foreground pixels partially
     transparent even though the object is not intended to be translucent.
-    Existing foreground is solidified, while fully transparent areas-—including
-    holes inside rings, handles and multi-boundary shapes-remain transparent.
-    The one-pixel rim is left untouched for antialiasing.
+    Existing foreground is solidified. Small enclosed pinholes are repaired,
+    while large transparent areas—including holes inside rings, handles and
+    multi-boundary shapes—remain transparent. The one-pixel rim is left
+    untouched for antialiasing.
     """
     rgba = image.convert("RGBA")
     pixels = np.asarray(rgba, dtype=np.uint8).copy()
@@ -94,16 +96,39 @@ def solidify_foreground_interior(
     from scipy import ndimage
 
     supported = np.asarray(support) > 0
+    filled = ndimage.binary_fill_holes(supported)
+    enclosed_holes = filled & ~supported
+    repaired_holes = np.zeros_like(supported)
+    if np.any(enclosed_holes):
+        labels, count = ndimage.label(
+            enclosed_holes,
+            structure=np.ones((3, 3), dtype=np.uint8),
+        )
+        if count:
+            areas = np.bincount(labels.ravel())
+            max_area = min(
+                4096,
+                max(64, round(rgba.width * rgba.height * hole_area_ratio)),
+            )
+            small_labels = np.nonzero(
+                (areas > 0) & (areas <= max_area)
+            )[0]
+            if len(small_labels):
+                repaired_holes = np.isin(labels, small_labels)
+
+    foreground = supported | repaired_holes
     interior = ndimage.binary_erosion(
-        supported,
+        foreground,
         iterations=1,
         border_value=0,
     )
     if not np.any(interior):
         return rgba
-    # Only pixels already belonging to foreground are made opaque. Fully
-    # transparent interior boundaries stay transparent.
-    opaque_foreground = interior & (pixels[..., 3] > 0)
+    # Existing partial-alpha foreground plus repaired small holes become
+    # opaque. Larger transparent boundary regions stay untouched.
+    opaque_foreground = interior & (
+        (pixels[..., 3] > 0) | repaired_holes
+    )
 
     if source is not None:
         source_rgba = source.convert("RGBA")
@@ -114,6 +139,19 @@ def solidify_foreground_interior(
         # segmentation/keying, so fully opaque pixels keep decontaminated RGB.
         restore = opaque_foreground & (pixels[..., 3] < 250)
         pixels[restore, :3] = source_pixels[restore, :3]
+    else:
+        cleared = opaque_foreground & (pixels[..., 3] == 0)
+        if np.any(cleared):
+            nearest = ndimage.distance_transform_edt(
+                pixels[..., 3] == 0,
+                return_distances=False,
+                return_indices=True,
+            )
+            pixels[cleared, :3] = pixels[
+                nearest[0][cleared],
+                nearest[1][cleared],
+                :3,
+            ]
 
     pixels[opaque_foreground, 3] = 255
     return Image.fromarray(pixels, "RGBA")
