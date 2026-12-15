@@ -60,7 +60,12 @@ from routers.system import create_system_router
 from routers.generation import create_generation_router
 from services.rendering import PosterRenderer
 from services.asset_access import (
-    asset_session, create_job, generated_asset, require_upload_job, require_work_owner,
+    asset_session,
+    create_job,
+    generated_asset,
+    require_job,
+    require_upload_job,
+    require_work_owner,
 )
 from services.job_concurrency import limit_image_jobs
 
