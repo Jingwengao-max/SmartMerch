@@ -22,6 +22,7 @@ from cutout_refinement import (
     matting_mode,
     needs_alpha_refinement,
     soften_alpha_edges as _soften_alpha_edges,
+    smooth_foreground_boundary,
     solidify_foreground_interior,
 )
 from layout_engine import CANVAS, extract_product_features, fit_text, load_templates, make_candidate
@@ -297,13 +298,15 @@ def cutout(source, target, alpha_target=None):
     bounds = image.getchannel("A").getbbox()
     if not bounds:
         raise RuntimeError("未识别到商品主体，请换一张主体清晰的图片。")
+    image = smooth_foreground_boundary(
+        image,
+        radius=max(0.8, min(image.size) * 0.001),
+    )
     if alpha_target is not None:
         target_alpha = Path(alpha_target)
         target_alpha.parent.mkdir(parents=True, exist_ok=True)
         image.save(target_alpha)
     image = image.crop(bounds)
-    if removed_background:
-        image = _soften_alpha_edges(image)
     target.parent.mkdir(parents=True, exist_ok=True)
     image.save(target)
     return image

@@ -61,12 +61,39 @@ def soften_alpha_edges(image: Image.Image, radius: float = 0.3) -> Image.Image:
     return rgba
 
 
+def smooth_foreground_boundary(
+    image: Image.Image,
+    radius: float = 1.0,
+) -> Image.Image:
+    """Round staircase/jagged cutout edges while keeping the interior solid."""
+    rgba = image.convert("RGBA")
+    radius = max(0.0, float(radius))
+    if radius <= 0:
+        return rgba
+    alpha = rgba.getchannel("A")
+    blurred = alpha.filter(ImageFilter.GaussianBlur(radius))
+    low, high = 32, 223
+    scale = 255.0 / (high - low)
+    sharpened = blurred.point(
+        lambda value: (
+            0
+            if value <= low
+            else 255
+            if value >= high
+            else round((value - low) * scale)
+        )
+    )
+    fringe = max(0.25, min(0.5, radius * 0.35))
+    rgba.putalpha(sharpened.filter(ImageFilter.GaussianBlur(fringe)))
+    return rgba
+
+
 def solidify_foreground_interior(
     image: Image.Image,
     source: Image.Image | None = None,
     *,
     threshold: int = 1,
-    hole_area_ratio: float = 0.005,
+    hole_area_ratio: float = 0.05,
 ) -> Image.Image:
     """Remove partial alpha from the foreground interior while keeping its outer edge.
 
@@ -96,9 +123,9 @@ def solidify_foreground_interior(
         )
         if count:
             areas = np.bincount(labels.ravel())
-            max_area = min(
-                16384,
-                max(64, round(rgba.width * rgba.height * hole_area_ratio)),
+            max_area = max(
+                64,
+                round(rgba.width * rgba.height * hole_area_ratio),
             )
             small_labels = np.nonzero(
                 (areas > 0) & (areas <= max_area)
@@ -166,6 +193,10 @@ def refine_cutout_with_masks(
         erase = erase.filter(ImageFilter.GaussianBlur(feather_radius))
 
     auto = solidify_foreground_interior(auto, original)
+    auto = smooth_foreground_boundary(
+        auto,
+        radius=max(0.8, min(original.size) * 0.001),
+    )
     rgb = Image.composite(original.convert("RGB"), auto.convert("RGB"), keep)
     # Kept brush strokes are deliberate foreground additions and are opaque.
     # Erase strokes are applied afterwards so they stay fully transparent.
@@ -173,7 +204,7 @@ def refine_cutout_with_masks(
     alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
-    return soften_alpha_edges(result, 0.25)
+    return soften_alpha_edges(result, 0.3)
 
 
 def refine_cutout_with_model_masks(
@@ -195,6 +226,8 @@ def refine_cutout_with_model_masks(
     active = ImageChops.lighter(keep, erase)
     active_box = active.point(lambda value: 255 if value > 8 else 0).getbbox()
     auto = solidify_foreground_interior(auto, original)
+    boundary_radius = max(0.8, min(original.size) * 0.001)
+    auto = smooth_foreground_boundary(auto, boundary_radius)
     if active_box is None:
         return auto
 
@@ -212,6 +245,7 @@ def refine_cutout_with_model_masks(
         guided_crop,
         original.crop(crop_box),
     )
+    guided_crop = smooth_foreground_boundary(guided_crop, boundary_radius)
     if guided_crop.size != (right - left, bottom - top):
         guided_crop = guided_crop.resize((right - left, bottom - top), Image.Resampling.LANCZOS)
 
@@ -226,7 +260,7 @@ def refine_cutout_with_model_masks(
     alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
-    return soften_alpha_edges(result, 0.25)
+    return soften_alpha_edges(result, 0.3)
 
 
 def save_cutout_variants(

@@ -21,6 +21,7 @@ from cutout_refinement import (
     matting_mode,
     needs_alpha_refinement,
     soften_alpha_edges as _soften_alpha_edges,
+    smooth_foreground_boundary,
     solidify_foreground_interior,
 )
 
@@ -288,6 +289,10 @@ def _prepare_image(
     cutout = _transparent_cutout(payload, diagnostics)
     cutout = solidify_foreground_interior(cutout, payload)
     bbox = cutout.getchannel("A").getbbox()
+    cutout = smooth_foreground_boundary(
+        cutout,
+        radius=max(0.8, min(cutout.size) * 0.001),
+    )
     if not bbox:
         if diagnostics is not None:
             diagnostics["reason"] = "透明图层没有任何可见主体"
