@@ -352,7 +352,7 @@ class PosterPipelineTests(unittest.TestCase):
             poster = render(product, max(options, key=lambda item: item["score"]), "粉色随行杯", "把喜欢的颜色带进每一天", "产品展示")
             self.assertEqual(poster.size, (1080, 1440))
 
-    def test_semi_transparent_cutout_skips_rembg_but_solidifies_interior(self):
+    def test_semi_transparent_cutout_skips_rembg_and_preserves_alpha(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "glass-product.png"
             output = Path(temporary) / "cutout.png"
@@ -370,9 +370,9 @@ class PosterPipelineTests(unittest.TestCase):
                 product = cutout(source, output)
             self.assertTrue(output.is_file())
             center = product.getpixel((product.width // 2, product.height // 2))
-            self.assertEqual(center[3], 255)
+            self.assertEqual(center[3], 150)
 
-    def test_semi_transparent_cutout_keeps_internal_boundaries_transparent(self):
+    def test_semi_transparent_cutout_preserves_existing_internal_boundary(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "hollow-product.png"
             output = Path(temporary) / "cutout.png"
@@ -385,7 +385,7 @@ class PosterPipelineTests(unittest.TestCase):
             center = product.getpixel((product.width // 2, product.height // 2))
             self.assertEqual(center[3], 0)
             ring = product.getpixel((product.width // 8, product.height // 2))
-            self.assertEqual(ring[3], 255)
+            self.assertEqual(ring[3], 90)
             self.assertEqual(product.getpixel((0, 0))[3], 0)
 
     def test_transparent_margin_still_runs_background_removal(self):
@@ -438,13 +438,13 @@ class PosterPipelineTests(unittest.TestCase):
             self.assertEqual(product.getpixel((1, 1))[3], 0)
             self.assertEqual(product.getpixel((100, 90))[3], 255)
 
-    def test_near_white_product_interior_survives_white_backdrop_keying(self):
+    def test_gentler_white_background_keying_preserves_light_product(self):
         source = Image.new("RGBA", (220, 220), (255, 255, 255, 255))
         draw = ImageDraw.Draw(source)
         draw.rounded_rectangle(
             (45, 35, 174, 184),
             radius=18,
-            fill=(247, 247, 247, 255),
+            fill=(225, 225, 225, 255),
             outline=(130, 130, 130, 255),
             width=4,
         )

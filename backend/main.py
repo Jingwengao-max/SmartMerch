@@ -22,8 +22,6 @@ from cutout_refinement import (
     matting_mode,
     needs_alpha_refinement,
     soften_alpha_edges as _soften_alpha_edges,
-    smooth_foreground_boundary,
-    solidify_foreground_interior,
 )
 from layout_engine import CANVAS, extract_product_features, fit_text, load_templates, make_candidate
 
@@ -99,36 +97,16 @@ def _remove_uniform_background(
     image: Image.Image,
     background: tuple[int, int, int],
 ) -> tuple[Image.Image, int]:
-    """Remove only backdrop connected to the border, preserving near-white objects."""
-    from scipy import ndimage
-
+    """Chroma-key a studio backdrop with a gentle near-white transition."""
     rgba = image.convert("RGBA")
     pixels = np.asarray(rgba, dtype=np.uint8).copy()
     rgb = pixels[..., :3].astype(np.int32)
     background_array = np.asarray(background, dtype=np.int32)
     distance = np.sqrt(np.sum((rgb - background_array) ** 2, axis=-1))
     original_alpha = pixels[..., 3].astype(np.float32)
-
-    # Exact/near-exact backdrop pixels are always background, including pure
-    # white pockets enclosed by a dark ring, a handle, or separate foreground
-    # parts. Only the softer near-white transition is grown inward from those
-    # pixels, which protects off-white/pale-grey product surfaces.
-    core_distance = 6.0
-    soft_distance = 30.0
-    core = distance <= core_distance
-    backdrop = ndimage.binary_propagation(
-        core,
-        mask=distance <= soft_distance,
-    )
-    feather = np.where(
-        backdrop,
-        np.clip(
-            (distance - core_distance) / (soft_distance - core_distance),
-            0.0,
-            1.0,
-        ),
-        1.0,
-    )
+    # Gentler than the previous 28→80 ramp: only pixels nearly identical to
+    # the backdrop are removed aggressively, while off-white products survive.
+    feather = np.clip((distance - 12.0) / 40.0, 0.0, 1.0)
     next_alpha = np.rint(original_alpha * feather)
     alpha_fraction = (next_alpha / 255.0)[..., None]
     source_rgb = pixels[..., :3].astype(np.float32)
@@ -276,7 +254,6 @@ def cutout(source, target, alpha_target=None):
     """Use genuine cutouts, but rembg images whose transparency is only a margin."""
     with Image.open(source) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGBA")
-    original = image.copy()
     removed_background = _needs_background_removal(image)
     if removed_background:
         background = _detect_border_background(image)
@@ -292,21 +269,16 @@ def cutout(source, target, alpha_target=None):
             image = _run_rembg(_segmentation_input(image))
             if image.size != original_size:
                 image = image.resize(original_size, Image.Resampling.LANCZOS)
-    # Preserve the real source RGB for any interior pixels whose alpha was
-    # weakened by segmentation or chroma keying.
-    image = solidify_foreground_interior(image, original)
     bounds = image.getchannel("A").getbbox()
     if not bounds:
         raise RuntimeError("未识别到商品主体，请换一张主体清晰的图片。")
-    image = smooth_foreground_boundary(
-        image,
-        radius=max(0.8, min(image.size) * 0.001),
-    )
     if alpha_target is not None:
         target_alpha = Path(alpha_target)
         target_alpha.parent.mkdir(parents=True, exist_ok=True)
         image.save(target_alpha)
     image = image.crop(bounds)
+    if removed_background:
+        image = _soften_alpha_edges(image)
     target.parent.mkdir(parents=True, exist_ok=True)
     image.save(target)
     return image

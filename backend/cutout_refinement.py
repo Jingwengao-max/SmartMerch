@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
-import numpy as np
 from PIL import Image, ImageChops, ImageFilter
 
 
@@ -61,118 +60,6 @@ def soften_alpha_edges(image: Image.Image, radius: float = 0.3) -> Image.Image:
     return rgba
 
 
-def smooth_foreground_boundary(
-    image: Image.Image,
-    radius: float = 1.0,
-) -> Image.Image:
-    """Round staircase/jagged cutout edges while keeping the interior solid."""
-    rgba = image.convert("RGBA")
-    radius = max(0.0, float(radius))
-    if radius <= 0:
-        return rgba
-    alpha = rgba.getchannel("A")
-    blurred = alpha.filter(ImageFilter.GaussianBlur(radius))
-    low, high = 32, 223
-    scale = 255.0 / (high - low)
-    sharpened = blurred.point(
-        lambda value: (
-            0
-            if value <= low
-            else 255
-            if value >= high
-            else round((value - low) * scale)
-        )
-    )
-    fringe = max(0.25, min(0.5, radius * 0.35))
-    rgba.putalpha(sharpened.filter(ImageFilter.GaussianBlur(fringe)))
-    return rgba
-
-
-def solidify_foreground_interior(
-    image: Image.Image,
-    source: Image.Image | None = None,
-    *,
-    threshold: int = 1,
-    hole_area_ratio: float = 0.1,
-) -> Image.Image:
-    """Remove partial alpha from the foreground interior while keeping its outer edge.
-
-    Segmentation and colour keying often leave foreground pixels partially
-    transparent even though the object is not intended to be translucent.
-    Existing foreground is solidified. Small enclosed pinholes are repaired,
-    while large transparent areas—including holes inside rings, handles and
-    multi-boundary shapes—remain transparent. The one-pixel rim is left
-    untouched for antialiasing.
-    """
-    rgba = image.convert("RGBA")
-    pixels = np.asarray(rgba, dtype=np.uint8).copy()
-    alpha = pixels[..., 3]
-    if not np.any(alpha >= threshold):
-        return rgba
-
-    from scipy import ndimage
-
-    supported = alpha >= threshold
-    filled = ndimage.binary_fill_holes(supported)
-    enclosed_holes = filled & ~supported
-    repaired_holes = np.zeros_like(supported)
-    if np.any(enclosed_holes):
-        labels, count = ndimage.label(
-            enclosed_holes,
-            structure=np.ones((3, 3), dtype=np.uint8),
-        )
-        if count:
-            areas = np.bincount(labels.ravel())
-            max_area = max(
-                64,
-                round(rgba.width * rgba.height * hole_area_ratio),
-            )
-            small_labels = np.nonzero(
-                (areas > 0) & (areas <= max_area)
-            )[0]
-            if len(small_labels):
-                repaired_holes = np.isin(labels, small_labels)
-
-    interior = ndimage.binary_erosion(
-        supported,
-        iterations=1,
-        border_value=0,
-    )
-    if not np.any(interior) and not np.any(repaired_holes):
-        return rgba
-    # Existing partial-alpha foreground plus repaired small holes become
-    # opaque. Larger transparent boundary regions stay untouched.
-    opaque_foreground = (
-        interior & (pixels[..., 3] > 0)
-    ) | repaired_holes
-
-    if source is not None:
-        source_rgba = source.convert("RGBA")
-        if source_rgba.size != rgba.size:
-            source_rgba = source_rgba.resize(rgba.size, Image.Resampling.LANCZOS)
-        source_pixels = np.asarray(source_rgba, dtype=np.uint8)
-        # Restore original RGB only where alpha was weakened by
-        # segmentation/keying, so fully opaque pixels keep decontaminated RGB.
-        restore = opaque_foreground & (pixels[..., 3] < 250)
-        pixels[restore, :3] = source_pixels[restore, :3]
-    else:
-        cleared = opaque_foreground & (pixels[..., 3] == 0)
-        if np.any(cleared):
-            nearest = ndimage.distance_transform_edt(
-                pixels[..., 3] == 0,
-                return_distances=False,
-                return_indices=True,
-            )
-            pixels[cleared, :3] = pixels[
-                nearest[0][cleared],
-                nearest[1][cleared],
-                :3,
-            ]
-
-    pixels[opaque_foreground, 3] = 255
-    return Image.fromarray(pixels, "RGBA")
-
-
 def refine_cutout_with_masks(
     source: Image.Image,
     automatic: Image.Image,
@@ -192,19 +79,13 @@ def refine_cutout_with_masks(
         keep = keep.filter(ImageFilter.GaussianBlur(feather_radius))
         erase = erase.filter(ImageFilter.GaussianBlur(feather_radius))
 
-    auto = solidify_foreground_interior(auto, original)
-    auto = smooth_foreground_boundary(
-        auto,
-        radius=max(0.8, min(original.size) * 0.001),
-    )
     rgb = Image.composite(original.convert("RGB"), auto.convert("RGB"), keep)
-    # Kept brush strokes are deliberate foreground additions and are opaque.
-    # Erase strokes are applied afterwards so they stay fully transparent.
-    alpha = ImageChops.lighter(auto.getchannel("A"), keep)
+    keep_alpha = ImageChops.multiply(keep, original.getchannel("A"))
+    alpha = ImageChops.lighter(auto.getchannel("A"), keep_alpha)
     alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
-    return soften_alpha_edges(result, 0.3)
+    return soften_alpha_edges(result, 0.25)
 
 
 def refine_cutout_with_model_masks(
@@ -225,9 +106,6 @@ def refine_cutout_with_model_masks(
     erase = erase_mask.convert("L").resize(original.size, Image.Resampling.LANCZOS)
     active = ImageChops.lighter(keep, erase)
     active_box = active.point(lambda value: 255 if value > 8 else 0).getbbox()
-    auto = solidify_foreground_interior(auto, original)
-    boundary_radius = max(0.8, min(original.size) * 0.001)
-    auto = smooth_foreground_boundary(auto, boundary_radius)
     if active_box is None:
         return auto
 
@@ -241,11 +119,6 @@ def refine_cutout_with_model_masks(
     bottom = min(original.height, active_box[3] + margin)
     crop_box = (left, top, right, bottom)
     guided_crop = segment(original.crop(crop_box)).convert("RGBA")
-    guided_crop = solidify_foreground_interior(
-        guided_crop,
-        original.crop(crop_box),
-    )
-    guided_crop = smooth_foreground_boundary(guided_crop, boundary_radius)
     if guided_crop.size != (right - left, bottom - top):
         guided_crop = guided_crop.resize((right - left, bottom - top), Image.Resampling.LANCZOS)
 
@@ -260,7 +133,7 @@ def refine_cutout_with_model_masks(
     alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
-    return soften_alpha_edges(result, 0.3)
+    return soften_alpha_edges(result, 0.25)
 
 
 def save_cutout_variants(
