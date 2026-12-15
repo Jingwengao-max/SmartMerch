@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import math
 import re
 from copy import deepcopy
 from typing import Any
+
+from color_utils import (
+    color_distance,
+    distinct_color_from_background,
+    most_contrasting_color,
+    rgb_tuple,
+)
 
 
 FIELD_LABELS = {
@@ -21,19 +29,95 @@ FIELD_LABELS = {
     "environmentBackground": "环境背景",
     "geometricPattern": "几何图案",
     "productSupport": "商品支撑物",
+    "logo": "品牌/Logo",
 }
 
+ROLE_ALIASES = {
+    "colorblock": "colorBlock",
+    "color-block": "colorBlock",
+    "color_block": "colorBlock",
+    "colourblock": "colorBlock",
+    "environmentbackground": "environmentBackground",
+    "environment-background": "environmentBackground",
+    "geometricpattern": "geometricPattern",
+    "geometric-pattern": "geometricPattern",
+    "productsupport": "productSupport",
+    "product-support": "productSupport",
+}
+GENERATED_IMAGE_ROLES = {"decoration", "geometricPattern"}
+EDITOR_ASSET_PREFIXES = (
+    "/generated/editor_assets/",
+    "/decorations/",
+    "/poster-design-static/",
+)
 
-def _require_bbox(value: Any, owner: str) -> list[float]:
+
+def normalize_role(value: Any) -> str:
+    role = str(value or "").strip()
+    if not role:
+        return ""
+    return ROLE_ALIASES.get(role.lower(), role)
+
+
+def _product_reference_color(template: dict[str, Any]) -> str:
+    background_color = str(
+        (template.get("background") or {}).get("color") or "#f5f5f5"
+    )
+    style = template.get("style")
+    if not isinstance(style, dict):
+        style = {}
+        template["style"] = style
+    palette = style.get("palette") if isinstance(style.get("palette"), list) else []
+    preferred = str(style.get("productColor") or "")
+    if (
+        rgb_tuple(preferred) is None
+        or color_distance(preferred, background_color) < 28
+    ):
+        preferred = most_contrasting_color(palette, background_color)
+    if not preferred:
+        preferred = "#888888"
+    preferred = distinct_color_from_background(preferred, background_color)
+    style["productColor"] = preferred
+    return preferred
+
+
+def _require_bbox(
+    value: Any,
+    owner: str,
+    canvas: dict[str, Any] | None = None,
+) -> list[float]:
     if not isinstance(value, list) or len(value) != 4:
         raise ValueError(f"{owner} 的 bbox 必须是 [x, y, width, height]。")
     bbox = [float(item) for item in value]
-    if any(item < 0 or item > 1 for item in bbox):
-        raise ValueError(f"{owner} 的 bbox 必须使用 0 到 1 的归一化坐标。")
+    if not all(math.isfinite(item) for item in bbox):
+        raise ValueError(f"{owner} 的 bbox 必须是有限数字。")
     if bbox[2] <= 0 or bbox[3] <= 0:
         raise ValueError(f"{owner} 的 bbox 宽高必须大于 0。")
-    if bbox[0] + bbox[2] > 1.000001 or bbox[1] + bbox[3] > 1.000001:
-        raise ValueError(f"{owner} 的 bbox 不能超出画布。")
+    normalized_like = (
+        max(abs(item) for item in bbox) <= 2.000001
+        and bbox[2] <= 1.500001
+        and bbox[3] <= 1.500001
+    )
+    if not normalized_like:
+        if (
+            all(0 <= item <= 100 for item in bbox)
+            and bbox[0] + bbox[2] <= 100.000001
+            and bbox[1] + bbox[3] <= 100.000001
+        ):
+            bbox = [item / 100 for item in bbox]
+        else:
+            width = float((canvas or {}).get("width") or 1080)
+            height = float((canvas or {}).get("height") or 1440)
+            bbox = [
+                bbox[0] / width,
+                bbox[1] / height,
+                bbox[2] / width,
+                bbox[3] / height,
+            ]
+    center_x = bbox[0] + bbox[2] / 2
+    center_y = bbox[1] + bbox[3] / 2
+    if not 0 <= center_x <= 1.000001 or not 0 <= center_y <= 1.000001:
+        raise ValueError(f"{owner} 的 bbox 中心点不能超出画布。")
     return [round(item, 6) for item in bbox]
 
 
@@ -162,25 +246,75 @@ def normalize_template(template: dict[str, Any]) -> dict[str, Any]:
         background.setdefault("texture", "none")
         background.setdefault("textureIntensity", 0.12)
         background.setdefault("textureScale", 1.0)
+    background_color = str(
+        (template.get("background") or {}).get("color") or "#f5f5f5"
+    )
+    product_reference_color = _product_reference_color(template)
     layers = template.get("layers") or []
+    fields = template.get("fields")
+    if not isinstance(fields, list):
+        fields = []
+        template["fields"] = fields
     for layer in layers:
         if not isinstance(layer, dict):
             continue
+        layer["role"] = normalize_role(layer.get("role"))
         if layer.get("role") == "colorBlock":
             style = layer.get("style") if isinstance(layer.get("style"), dict) else {}
             fill = str(
                 layer.get("fill")
                 or style.get("fill")
-                or "#ffffff"
+                or product_reference_color
             )
-            if not re.fullmatch(r"#[0-9a-fA-F]{6}", fill):
-                fill = "#ffffff"
+            if (
+                rgb_tuple(fill) is None
+                or color_distance(fill, background_color) < 28
+            ):
+                fill = product_reference_color
             layer.update({
                 "type": "shape",
                 "shape": "rect",
                 "fill": fill,
                 "style": {**style, "shape": "rect", "fill": fill},
             })
+            continue
+        if (
+            layer.get("role") == "logo"
+            and layer.get("type") == "image"
+            and not str(layer.get("assetId") or layer.get("src") or "").startswith(
+                ("/generated/", "/decorations/", "/poster-design-static/")
+            )
+        ):
+            bbox = layer.get("bbox") or [0, 0, 0.2, 0.1]
+            canvas_height = float((template.get("canvas") or {}).get("height", 1440))
+            estimated_size = max(12, round(float(bbox[3]) * canvas_height * 0.55))
+            layer.update({
+                "type": "text",
+                "bindTo": "logo",
+                "defaultText": "",
+                "style": {
+                    **(layer.get("style") if isinstance(layer.get("style"), dict) else {}),
+                    "fontId": "sans",
+                    "fontSize": estimated_size,
+                    "referenceFontSize": estimated_size,
+                    "fontSizeSource": "estimated-from-bbox",
+                    "preserveReferenceFontSize": True,
+                    "fontWeight": 700,
+                    "color": "#222222",
+                    "textAlign": "center",
+                    "writingMode": "horizontal",
+                },
+            })
+            if not any(str(field.get("key")) == "logo" for field in fields if isinstance(field, dict)):
+                fields.append({
+                    "key": "logo",
+                    "label": "品牌/Logo",
+                    "type": "text",
+                    "required": True,
+                    "maxChars": 24,
+                    "maxLines": 1,
+                    "replaceable": True,
+                })
             continue
         if layer.get("type") != "text":
             continue
@@ -201,15 +335,19 @@ def normalize_template(template: dict[str, Any]) -> dict[str, Any]:
         )
         style.setdefault("preserveReferenceFontSize", True)
         bbox = layer.get("bbox") or [0, 0, 1, 1]
-        style.setdefault(
-            "writingMode",
-            "vertical"
-            if float(bbox[3]) > float(bbox[2]) * 1.6
-            else "horizontal",
-        )
+        writing_mode = str(style.get("writingMode", "")).strip().lower()
+        if writing_mode in {"horizontal", "vertical"}:
+            style.setdefault("writingModeSource", "vision")
+        elif style.get("writingModeSource") != "manual":
+            style["writingModeSource"] = "inferred"
+            style["writingMode"] = (
+                "vertical"
+                if float(bbox[3]) > float(bbox[2]) * 1.6
+                else "horizontal"
+            )
     decoration_layers = [
         layer for layer in layers
-        if isinstance(layer, dict) and layer.get("role") == "decoration"
+        if isinstance(layer, dict) and layer.get("role") in GENERATED_IMAGE_ROLES
     ]
     if decoration_layers:
         primary = max(
@@ -229,7 +367,10 @@ def normalize_template(template: dict[str, Any]) -> dict[str, Any]:
     used_ids = {
         str(layer.get("id"))
         for layer in layers
-        if isinstance(layer, dict) and layer.get("role") != "decoration"
+        if (
+            isinstance(layer, dict)
+            and layer.get("role") not in GENERATED_IMAGE_ROLES
+        )
     }
     id_map: dict[str, str] = {}
     for index, layer in enumerate(decoration_layers, start=1):
@@ -249,7 +390,10 @@ def normalize_template(template: dict[str, Any]) -> dict[str, Any]:
             constraint["target"] = id_map[old_target]
     normalized = []
     for layer in decoration_layers:
-        layer["assetId"] = None
+        source_asset = str(layer.get("assetId") or layer.get("src") or "")
+        if not source_asset.startswith(EDITOR_ASSET_PREFIXES):
+            layer["assetId"] = None
+            layer.pop("src", None)
         layer["slot"] = "decoration"
         layer_id = str(layer["id"])
         old_id = next(
@@ -259,11 +403,22 @@ def normalize_template(template: dict[str, Any]) -> dict[str, Any]:
         metadata = existing.get(old_id, {})
         kind = str(metadata.get("kind", "")).strip()
         if not kind:
-            kind = "装饰"
+            kind = (
+                "几何图案"
+                if layer.get("role") == "geometricPattern"
+                else "装饰"
+            )
         layer["description"] = _decoration_description(layer, layers, metadata)
         normalized.append({
             "id": layer_id,
-            "function": str(metadata.get("function", "装饰")).strip() or "装饰",
+            "function": str(
+                metadata.get(
+                    "function",
+                    "版式几何装饰"
+                    if layer.get("role") == "geometricPattern"
+                    else "装饰",
+                )
+            ).strip() or "装饰",
             "kind": kind,
         })
     template["decorations"] = normalized
@@ -291,8 +446,14 @@ def compile_analysis(analysis: dict[str, Any],
         if not isinstance(observation, dict):
             continue
         element_type = str(observation.get("type", "text"))
-        role = str(observation.get("role") or observation.get("roleCandidate") or element_type)
-        bbox = _require_bbox(observation.get("bbox"), str(observation.get("id", role)))
+        role = normalize_role(
+            observation.get("role") or observation.get("roleCandidate") or element_type
+        )
+        bbox = _require_bbox(
+            observation.get("bbox"),
+            str(observation.get("id", role)),
+            canvas,
+        )
         layer_id = str(observation.get("id") or f"layer_{index + 1}")
         layer: dict[str, Any] = {
             "id": layer_id,
@@ -355,7 +516,9 @@ def compile_analysis(analysis: dict[str, Any],
             layer["blur"] = int(observation.get("blur", 0))
             layer["flipX"] = bool(observation.get("flipX", False))
             layer["flipY"] = bool(observation.get("flipY", False))
-            if role == "decoration":
+            if isinstance(observation.get("crop"), dict):
+                layer["crop"] = deepcopy(observation["crop"])
+            if role in GENERATED_IMAGE_ROLES:
                 # Reference-poster pixels are intentionally not reused. Preserve
                 # only the learned slot, then generate a new decoration when a
                 # product poster is instantiated.
@@ -367,7 +530,7 @@ def compile_analysis(analysis: dict[str, Any],
                 if importance in {"primary", "secondary"}:
                     layer["importance"] = importance
                 if not str(asset_id or "").startswith(
-                    ("/generated/", "/decorations/", "/poster-design-static/")
+                    EDITOR_ASSET_PREFIXES
                 ):
                     layer["assetId"] = None
         elif element_type == "shape":
@@ -390,7 +553,7 @@ def compile_analysis(analysis: dict[str, Any],
         })
 
     decoration_layers = [
-        layer for layer in layers if layer.get("role") == "decoration"
+        layer for layer in layers if layer.get("role") in GENERATED_IMAGE_ROLES
     ]
     if decoration_layers:
         primary = max(

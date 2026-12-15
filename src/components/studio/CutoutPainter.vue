@@ -276,7 +276,8 @@ watch([brushMode, viewMode], redraw)
               <p class="font-mono text-[10px] tracking-[0.16em] text-ink-faint">MANUAL CUTOUT</p>
               <h2 class="font-display text-2xl">手动修整抠图范围</h2>
               <p class="mt-1 text-xs text-ink-soft">
-                绿色补回原图区域，红色擦除残留背景。笔刷只决定大致范围，系统会自动羽化边缘。
+                绿色标记希望保留的范围，红色标记需要擦除的区域。应用后会在涂抹范围附近
+                重新调用抠图模型，笔刷本身不会直接充当透明蒙版。
               </p>
             </div>
             <button class="text-sm text-ink-faint hover:text-ink" @click="emit('close')">关闭</button>

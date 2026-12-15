@@ -14,6 +14,12 @@ from typing import Any
 from PIL import Image, ImageOps, ImageStat
 
 from ai_copywriter import _data_url, _extract_json, configured as ai_configured
+from color_utils import (
+    color_distance,
+    distinct_color_from_background,
+    dominant_color,
+    most_contrasting_color,
+)
 
 
 ANALYSIS_PROMPT = """你是海报版式分析器。只返回一个 JSON 对象，不要返回 Markdown。
@@ -91,6 +97,8 @@ ANALYSIS_PROMPT = """你是海报版式分析器。只返回一个 JSON 对象�
 12. 必须判断文字排版方向。普通横排返回 writingMode=horizontal；中文竖排、字从上到下
     且列从右到左返回 writingMode=vertical。竖排文字仍然按逻辑阅读顺序返回 text，
     不能为了视觉位置擅自打乱文字顺序。
+13. 如果文字实际从左到右阅读，即使文本框偏高，也必须返回 horizontal；只有字形确实
+    从上到下排列时才返回 vertical。不能仅根据 bbox 高宽比判断方向。
 """
 
 
@@ -186,14 +194,7 @@ def _edge_background_color(path: Path) -> str:
 def _bbox_average_color(path: Path, bbox: list[float]) -> str:
     with Image.open(path) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGB")
-        left = max(0, min(image.width - 1, round(bbox[0] * image.width)))
-        top = max(0, min(image.height - 1, round(bbox[1] * image.height)))
-        right = max(left + 1, min(image.width, round((bbox[0] + bbox[2]) * image.width)))
-        bottom = max(top + 1, min(image.height, round((bbox[1] + bbox[3]) * image.height)))
-        crop = image.crop((left, top, right, bottom))
-    mean = ImageStat.Stat(crop).mean
-    red, green, blue = (max(0, min(255, round(value))) for value in mean)
-    return f"#{red:02x}{green:02x}{blue:02x}"
+        return dominant_color(image, bbox)
 
 
 def _font_id(value: Any) -> str:
@@ -211,8 +212,39 @@ def _font_id(value: Any) -> str:
     return "sans"
 
 
-def _normalize_text_style(item: dict[str, Any], bbox: list[float],
-                          height: int) -> dict[str, Any]:
+def _infer_writing_mode(
+    item: dict[str, Any],
+    bbox: list[float],
+    font_size: int,
+    canvas_height: int,
+    canvas_width: int | None,
+) -> str:
+    text = re.sub(r"\s+", "", str(item.get("text", "")).strip())
+    if not text:
+        return "vertical" if bbox[3] > bbox[2] * 1.6 else "horizontal"
+    width = max(1, canvas_width or round(canvas_height * 0.75))
+    box_width = bbox[2] * width
+    box_height = bbox[3] * canvas_height
+    glyph = max(8, font_size)
+    per_line = max(1, int(box_width // glyph))
+    per_column = max(1, int(box_height // glyph))
+    horizontal_lines = math.ceil(len(text) / per_line)
+    vertical_columns = math.ceil(len(text) / per_column)
+    horizontal_fits = horizontal_lines * glyph * 1.18 <= box_height
+    vertical_fits = vertical_columns * glyph * 1.18 <= box_width
+    if horizontal_fits:
+        return "horizontal"
+    if vertical_fits:
+        return "vertical"
+    return "vertical" if bbox[3] > bbox[2] * 1.6 else "horizontal"
+
+
+def _normalize_text_style(
+    item: dict[str, Any],
+    bbox: list[float],
+    height: int,
+    width: int | None = None,
+) -> dict[str, Any]:
     style = item.get("style") if isinstance(item.get("style"), dict) else {}
     try:
         estimated_size = max(18, round(bbox[3] * height * 0.58))
@@ -235,8 +267,10 @@ def _normalize_text_style(item: dict[str, Any], bbox: list[float],
     writing_mode = str(
         style.get("writingMode", item.get("writingMode", ""))
     ).strip().lower()
+    writing_mode_source = "vision"
     if writing_mode not in {"horizontal", "vertical"}:
-        writing_mode = "vertical" if bbox[3] > bbox[2] * 1.6 else "horizontal"
+        writing_mode_source = "inferred"
+        writing_mode = _infer_writing_mode(item, bbox, font_size, height, width)
     return {
         "fontId": _font_id(style.get("fontCategory", style.get("fontId"))),
         "fontSize": font_size,
@@ -247,6 +281,7 @@ def _normalize_text_style(item: dict[str, Any], bbox: list[float],
         "color": color,
         "textAlign": align,
         "writingMode": writing_mode,
+        "writingModeSource": writing_mode_source,
         "lineHeight": max(font_size, int(style.get("lineHeight", round(font_size * 1.18)))),
         "letterSpacing": float(style.get("letterSpacing", 0) or 0),
     }
@@ -343,6 +378,30 @@ def analyze_reference(path: Path) -> dict[str, Any]:
     background_color = str(raw_background.get("color", "")).strip()
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", background_color):
         background_color = _edge_background_color(path)
+    product_bbox = None
+    for item in raw.get("observations", []):
+        if not isinstance(item, dict):
+            continue
+        role = str(
+            item.get("roleCandidate") or item.get("role") or ""
+        ).strip().lower()
+        if role == "product":
+            product_bbox = _normalize_bbox(item.get("bbox"))
+            if product_bbox is not None:
+                break
+    if product_bbox is not None:
+        with Image.open(path) as opened:
+            product_color = dominant_color(
+                ImageOps.exif_transpose(opened).convert("RGB"),
+                product_bbox,
+            )
+    else:
+        product_color = most_contrasting_color(palette, background_color)
+    product_color = (
+        distinct_color_from_background(product_color, background_color)
+        if product_color
+        else ""
+    )
     observations = []
     raw_decoration_meta = {
         str(item.get("id", "")).strip(): item
@@ -375,7 +434,12 @@ def analyze_reference(path: Path) -> dict[str, Any]:
             while public_id in used_ids:
                 public_id = f"{raw_id}_{index + 1}"
         used_ids.add(public_id)
-        style = _normalize_text_style(item, bbox, height) if element_type == "text" else {}
+        style = _normalize_text_style(
+            item,
+            bbox,
+            height,
+            width,
+        ) if element_type == "text" else {}
         rotation = _normalize_rotation(item.get("rotation", 0))
         try:
             z_index = int(item.get("zIndex", index + 1) or index + 1)
@@ -385,6 +449,17 @@ def analyze_reference(path: Path) -> dict[str, Any]:
             opacity = max(0.0, min(1.0, float(item.get("opacity", 1))))
         except (TypeError, ValueError):
             opacity = 1.0
+        raw_fill = str(
+            item.get("fill") or style.get("fill") or ""
+        ).strip()
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", raw_fill):
+            raw_fill = ""
+        if raw_fill and color_distance(raw_fill, background_color) < 28:
+            raw_fill = ""
+        fallback_fill = product_color or distinct_color_from_background(
+            _bbox_average_color(path, bbox),
+            background_color,
+        )
         observations.append({
             "id": public_id,
             "type": element_type,
@@ -405,15 +480,9 @@ def analyze_reference(path: Path) -> dict[str, Any]:
             "zIndex": z_index,
             "opacity": opacity,
             "style": style,
-            "fill": (
-                str(item.get("fill") or style.get("fill") or "").strip()
-                if role_candidate == "colorBlock"
-                else ""
-            ) or (
-                _bbox_average_color(path, bbox)
-                if role_candidate == "colorBlock"
-                else ""
-            ),
+            "fill": raw_fill or fallback_fill
+            if role_candidate == "colorBlock"
+            else "",
             "confidence": max(
                 0.0, min(1.0, float(item.get("confidence", 0.5) or 0.5))
             ),
@@ -445,6 +514,7 @@ def analyze_reference(path: Path) -> dict[str, Any]:
             "palette": palette,
             "tone": str(style.get("tone", "待确认")),
             "average": average,
+            "productColor": product_color,
         },
         "analysisMeta": {
             "sourceSize": [width, height],

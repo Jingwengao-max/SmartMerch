@@ -93,11 +93,39 @@ class TemplateCompilerTests(unittest.TestCase):
         layer = next(item for item in template["layers"] if item["id"] == title["id"])
         self.assertEqual(layer["style"]["writingMode"], "vertical")
 
-    def test_rejects_invalid_normalized_bbox(self):
+    def test_tall_horizontal_text_is_not_reinterpreted_as_vertical(self):
+        analysis = json.loads(json.dumps(self.analysis))
+        title = next(
+            item for item in analysis["observations"]
+            if item.get("id") == "title"
+        )
+        title["bbox"] = [0.1, 0.1, 0.28, 0.62]
+        title["style"]["writingMode"] = "horizontal"
+        title["style"]["writingModeSource"] = "vision"
+        template = compile_analysis(analysis)
+        layer = next(item for item in template["layers"] if item["id"] == title["id"])
+        self.assertEqual(layer["style"]["writingMode"], "horizontal")
+        self.assertEqual(layer["style"]["writingModeSource"], "vision")
+
+    def test_normalizes_legacy_pixel_bbox(self):
         broken = json.loads(json.dumps(self.analysis))
         broken["observations"][0]["bbox"] = [20, 40, 200, 100]
-        with self.assertRaises(ValueError):
-            compile_analysis(broken)
+        template = compile_analysis(broken)
+        layer = next(
+            item for item in template["layers"]
+            if item["id"] == broken["observations"][0]["id"]
+        )
+        self.assertEqual(layer["bbox"], [0.018519, 0.027778, 0.185185, 0.069444])
+
+    def test_allows_normalized_bbox_with_intentional_edge_bleed(self):
+        analysis = json.loads(json.dumps(self.analysis))
+        analysis["observations"][0]["bbox"] = [-0.08, 0.1, 0.3, 0.2]
+        template = compile_analysis(analysis)
+        layer = next(
+            item for item in template["layers"]
+            if item["id"] == analysis["observations"][0]["id"]
+        )
+        self.assertEqual(layer["bbox"], [-0.08, 0.1, 0.3, 0.2])
 
     def test_normalizes_legacy_decoration_and_font_metadata(self):
         template = {
@@ -188,6 +216,53 @@ class TemplateCompilerTests(unittest.TestCase):
         self.assertEqual(decoration["description"], "主标题右下角的装饰物")
         self.assertEqual(decoration["importance"], "secondary")
 
+    def test_keeps_geometric_pattern_as_a_generated_slot(self):
+        analysis = json.loads(json.dumps(self.analysis))
+        analysis["observations"].append({
+            "id": "geometry",
+            "type": "image",
+            "role": "geometricPattern",
+            "description": "主标题上方的几何装饰",
+            "importance": "primary",
+            "bbox": [0.08, 0.02, 0.5, 0.12],
+            "zIndex": 3,
+            "assetId": "reference-pixels",
+        })
+        template = compile_analysis(analysis)
+        geometric = next(
+            layer for layer in template["layers"]
+            if layer.get("role") == "geometricPattern"
+        )
+        self.assertEqual(geometric["slot"], "decoration")
+        self.assertIsNone(geometric["assetId"])
+        self.assertEqual(geometric["importance"], "primary")
+        metadata = next(
+            item for item in template["decorations"]
+            if item["id"] == geometric["id"]
+        )
+        self.assertEqual(metadata["kind"], "几何图案")
+        self.assertEqual(metadata["function"], "版式几何装饰")
+
+    def test_preserves_uploaded_asset_for_generated_image_role(self):
+        analysis = json.loads(json.dumps(self.analysis))
+        analysis["observations"].append({
+            "id": "uploaded-decoration",
+            "type": "image",
+            "role": "decoration",
+            "bbox": [0.7, 0.1, 0.15, 0.15],
+            "zIndex": 2,
+            "assetId": "/generated/editor_assets/uploaded.png",
+        })
+        template = compile_analysis(analysis)
+        layer = next(
+            item for item in template["layers"]
+            if item.get("role") == "decoration"
+        )
+        self.assertEqual(
+            layer["assetId"],
+            "/generated/editor_assets/uploaded.png",
+        )
+
     def test_color_block_compiles_to_programmatic_shape_without_field(self):
         analysis = json.loads(json.dumps(self.analysis))
         analysis["observations"].append({
@@ -211,6 +286,57 @@ class TemplateCompilerTests(unittest.TestCase):
             "color-block",
             {item.get("key") for item in template["fields"]},
         )
+
+    def test_normalizes_lowercase_colorblock_and_generates_logo_field(self):
+        template = compile_analysis(self.analysis)
+        template["layers"].extend([
+            {
+                "id": "block",
+                "type": "image",
+                "role": "colorblock",
+                "bbox": [0.62, 0, 0.38, 1],
+                "zIndex": 10,
+                "opacity": 1,
+                "assetId": None,
+            },
+            {
+                "id": "logo",
+                "type": "image",
+                "role": "logo",
+                "bbox": [0.05, 0.9, 0.24, 0.06],
+                "zIndex": 3,
+                "opacity": 1,
+                "assetId": None,
+            },
+        ])
+        normalized = normalize_template(template)
+        block = next(layer for layer in normalized["layers"] if layer["id"] == "block")
+        logo = next(layer for layer in normalized["layers"] if layer["id"] == "logo")
+        self.assertEqual(block["type"], "shape")
+        self.assertEqual(block["role"], "colorBlock")
+        self.assertEqual(block["shape"], "rect")
+        self.assertEqual(logo["type"], "text")
+        self.assertEqual(logo["role"], "logo")
+        self.assertEqual(logo["bindTo"], "logo")
+        self.assertIn("logo", {field["key"] for field in normalized["fields"]})
+
+    def test_color_block_equal_to_background_uses_product_reference_color(self):
+        template = compile_analysis(self.analysis)
+        template["background"]["color"] = "#f2eadf"
+        template["style"]["productColor"] = "#b6282c"
+        template["layers"].append({
+            "id": "block",
+            "type": "shape",
+            "role": "colorBlock",
+            "bbox": [0.62, 0, 0.38, 1],
+            "zIndex": 10,
+            "opacity": 1,
+            "fill": "#f2eadf",
+            "style": {"shape": "rect", "fill": "#f2eadf"},
+        })
+        normalized = normalize_template(template)
+        block = next(layer for layer in normalized["layers"] if layer["id"] == "block")
+        self.assertEqual(block["fill"], "#b6282c")
 
 
 if __name__ == "__main__":

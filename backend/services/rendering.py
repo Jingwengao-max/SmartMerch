@@ -295,9 +295,17 @@ class PosterRenderer:
                         block_top = 0.0
                     for line_index, (line, measured) in enumerate(zip(lines, layout.lines)):
                         span = measured.width
-                        if align == "center":
+                        line_alignments = element.get("lineAlignments") or []
+                        line_align = (
+                            str(line_alignments[line_index])
+                            if line_index < len(line_alignments)
+                            else align
+                        )
+                        if line_align == "justify":
+                            line_left = 0.0
+                        elif line_align == "center":
                             line_left = max(0.0, (width - span) / 2)
-                        elif align == "right":
+                        elif line_align == "right":
                             line_left = max(0.0, width - span)
                         else:
                             line_left = 0.0

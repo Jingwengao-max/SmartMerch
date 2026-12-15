@@ -795,6 +795,7 @@ def create_document(job_id: str, product_url: str, background_url: str,
                 continue
             if not field.get("wrap") and not field.get("lines"):
                 content = re.sub(r"\s+", " ", content)
+            source_content = content
             rect = _apply_pad(_region(model, field["regions"][0]), field.get("pad"))
             expand = field.get("expand")
             if expand:
@@ -901,6 +902,11 @@ def create_document(job_id: str, product_url: str, background_url: str,
                 content = _wrap_pixels(content, wrap_font, rect[2], int(field.get("maxLines", 8)))
             if field.get("stripPunctuation"):
                 content = re.sub(r"[，,、；;。.!！?？]", "", content).strip()
+                source_content = re.sub(
+                    r"[，,、；;。.!！?？]",
+                    "",
+                    source_content,
+                ).strip()
 
             # 浮窗按实际文字块自适应，保证包住所有字。
             panel = field.get("panel")
@@ -964,6 +970,19 @@ def create_document(job_id: str, product_url: str, background_url: str,
             if family:
                 element["fontFamily"] = family
             element.update(extras)
+            role = str(field.get("role", key))
+            element["sourceContent"] = source_content
+            element["autoReflow"] = bool(
+                not field.get("lines")
+                and role not in {"title", "heroTitle", "name"}
+            )
+            element["preferredFontSize"] = int(font_size)
+            element["preferredLineHeight"] = int(
+                extras.get("lineHeight") or round(font_size * 1.18)
+            )
+            element["preferredLetterSpacing"] = float(
+                extras.get("letterSpacing", 0.0)
+            )
             if field.get("lines") and not field.get("fillBox"):
                 # Text elements should report their real visual block instead of
                 # the full template region, so overlap checks and editor bounds

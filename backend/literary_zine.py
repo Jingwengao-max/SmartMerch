@@ -106,7 +106,10 @@ def typography_elements(recipe: dict[str, Any]) -> list[dict[str, Any]]:
             "id": "literary-phrase", "type": "text", "role": "title",
             # 62px CJK serif glyphs plus tracking need roughly 64px each.
             # Nine characters stay safely inside a 650px editor/export box.
-            "content": wrap_chars(phrase, 9), "x": phrase_rect[0], "y": phrase_rect[1],
+            "content": wrap_chars(phrase, 9), "sourceContent": phrase,
+            "autoReflow": False, "preferredFontSize": 62,
+            "preferredLineHeight": 72, "preferredLetterSpacing": 1.2,
+            "x": phrase_rect[0], "y": phrase_rect[1],
             "width": phrase_rect[2], "height": phrase_rect[3],
             "rotation": 0, "zIndex": 4, "fontSize": 62, "fontWeight": 500,
             "fontFamily": "serif", "letterSpacing": 1.2, "lineHeight": 72,
@@ -122,7 +125,10 @@ def typography_elements(recipe: dict[str, Any]) -> list[dict[str, Any]]:
         },
         {
             "id": "literary-note", "type": "text", "role": "intro",
-            "content": wrap_chars(note, 16), "x": note_rect[0], "y": note_rect[1],
+            "content": wrap_chars(note, 16), "sourceContent": note,
+            "autoReflow": True, "preferredFontSize": 25,
+            "preferredLineHeight": 36, "preferredLetterSpacing": 0.3,
+            "x": note_rect[0], "y": note_rect[1],
             "width": note_rect[2], "height": note_rect[3],
             "rotation": 0, "zIndex": 4, "fontSize": 25, "fontWeight": 400,
             "fontFamily": "serif", "letterSpacing": 0.3, "lineHeight": 36,

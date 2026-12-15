@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,6 +21,7 @@ GenerationFunction = Callable[
     [dict[str, Any], str, list[str], Path, str],
     dict[str, Any] | None,
 ]
+ProgressCallback = Callable[[dict[str, Any]], None]
 
 
 def _draw_real_item_fallback(
@@ -259,7 +262,7 @@ def _append_shape_fallback(document: dict[str, Any], slot: dict[str, Any],
     element = {
         "id": element_id,
         "type": "shape",
-        "role": "decoration",
+        "role": str(slot.get("role", "decoration")),
         "slotId": slot.get("slotId", element_id),
         "shape": "rect",
         "fill": fill,
@@ -299,6 +302,120 @@ def _simple_render_subject(subject: str) -> str:
     return re.sub(r"\s+", "", text) or subject.strip()
 
 
+def _generate_slot_result(
+    index: int,
+    slot: dict[str, Any],
+    *,
+    poster_prompt: str,
+    subject_prompt: str,
+    palette: list[str],
+    output_dir: Path,
+    public_prefix: str,
+    image_generator: GenerationFunction,
+) -> dict[str, Any]:
+    slot_id = str(slot["slotId"])
+    simple_subject = _simple_render_subject(subject_prompt or poster_prompt)
+    kind = str(slot.get("kind", "")).strip()
+    context = " ".join([
+        poster_prompt,
+        f"装饰位置：{slot.get('position', '')}",
+        f"装饰主次：{slot.get('importance', 'secondary')}",
+        f"槽位尺寸：{slot.get('width', 1)}×{slot.get('height', 1)}像素",
+    ])
+    attempt_prompts = [
+        (
+            subject_prompt or poster_prompt,
+            f"{subject_prompt or poster_prompt}。{context}",
+        ),
+    ]
+    if kind == "真实物品":
+        attempt_prompts.append((
+            simple_subject,
+            f"{simple_subject}。"
+            "只画这个静态、完整、可辨识的真实实体物品本身。"
+            "禁止铁艺框架、金属镂空框、装饰边框、抽象线条、"
+            "线稿、图标、悬浮状态和机械结构。",
+        ))
+    else:
+        attempt_prompts.append((
+            simple_subject,
+            f"{simple_subject}。只画指定主体，不要扩写成复杂装饰框。",
+        ))
+    record: dict[str, Any] = {
+        "slotId": slot_id,
+        "kind": kind,
+        "subjectPrompt": subject_prompt,
+        "attempts": [],
+    }
+    generated = None
+    selected_attempt = None
+    for attempt_index, (attempt_subject, attempt_prompt) in enumerate(
+        attempt_prompts,
+        start=1,
+    ):
+        generation_slot = {
+            **slot,
+            "kind": kind,
+            "subjectPrompt": attempt_subject,
+            "posterPrompt": poster_prompt,
+        }
+        generation_slot.pop("_lastGenerationError", None)
+        try:
+            candidate = image_generator(
+                generation_slot,
+                attempt_prompt,
+                palette,
+                output_dir,
+                public_prefix,
+            )
+        except Exception as error:
+            candidate = None
+            generation_slot["_lastGenerationError"] = str(error)
+        validation = (
+            candidate.get("validation")
+            if isinstance(candidate, dict)
+            else None
+        )
+        if validation is None:
+            validation = generation_slot.get("_lastValidation")
+        allowed = (
+            validation.get("allowed", True)
+            if isinstance(validation, dict)
+            else True
+        )
+        record["attempts"].append({
+            "attempt": attempt_index,
+            "expectedSubject": attempt_subject,
+            "prompt": attempt_prompt,
+            "fullPrompt": (
+                candidate.get("generationPrompt", "")
+                if isinstance(candidate, dict)
+                else ""
+            ),
+            "asset": candidate.get("src") if isinstance(candidate, dict) else "",
+            "rawAsset": generation_slot.get("_lastRawPath", ""),
+            "cutoutDiagnostics": generation_slot.get("_lastTransparency"),
+            "timings": generation_slot.get("_lastTimings", {}),
+            "salvage": generation_slot.get("_lastSalvage"),
+            "validation": validation,
+            "error": generation_slot.get("_lastGenerationError", ""),
+        })
+        if candidate and allowed:
+            generated = candidate
+            selected_attempt = attempt_index
+            break
+
+    return {
+        "index": index,
+        "slot": slot,
+        "slotId": slot_id,
+        "subjectPrompt": subject_prompt,
+        "generated": generated,
+        "selectedAttempt": selected_attempt,
+        "record": record,
+    }
+
+
 def fill_required_decoration_slots(
     document: dict[str, Any],
     slots: list[dict[str, Any]],
@@ -310,107 +427,62 @@ def fill_required_decoration_slots(
     public_prefix: str,
     image_generator: GenerationFunction = generate_decoration_image,
     generation_log: dict[str, Any] | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate every slot directly, falling back to procedural artwork on failure."""
-    resolved = []
-    for index, slot in enumerate(slots, start=1):
-        slot_id = str(slot["slotId"])
-        subject_prompt = (slot_prompts or {}).get(slot_id, "").strip()
-        simple_subject = _simple_render_subject(subject_prompt or poster_prompt)
-        kind = str(slot.get("kind", "")).strip()
-        context = " ".join([
-            poster_prompt,
-            f"装饰位置：{slot.get('position', '')}",
-            f"装饰主次：{slot.get('importance', 'secondary')}",
-            f"槽位尺寸：{slot.get('width', 1)}×{slot.get('height', 1)}像素",
-        ])
-        attempt_prompts = [
-            (
-                subject_prompt or poster_prompt,
-                f"{subject_prompt or poster_prompt}。{context}",
-            ),
-        ]
-        if kind == "真实物品":
-            attempt_prompts.append(
-                (
-                    simple_subject,
-                    f"{simple_subject}。"
-                    "只画这个静态、完整、可辨识的真实实体物品本身。"
-                    "禁止铁艺框架、金属镂空框、装饰边框、抽象线条、"
-                    "线稿、图标、悬浮状态和机械结构。",
-                )
+    """Generate decoration assets concurrently; leave failed slots empty."""
+    try:
+        workers = max(1, min(5, int(os.getenv("DECORATION_GENERATION_WORKERS", "5"))))
+    except ValueError:
+        workers = 5
+    worker_count = min(workers, max(1, len(slots)))
+    results_by_id: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        futures = {}
+        for index, slot in enumerate(slots, start=1):
+            slot_id = str(slot["slotId"])
+            subject = (slot_prompts or {}).get(slot_id, "").strip()
+            if on_progress:
+                on_progress({
+                    "slotId": slot_id,
+                    "status": "running",
+                    "message": f"正在生成装饰「{subject or slot.get('description', slot_id)}」",
+                })
+            future = executor.submit(
+                _generate_slot_result,
+                index,
+                slot,
+                poster_prompt=poster_prompt,
+                subject_prompt=subject,
+                palette=palette,
+                output_dir=output_dir,
+                public_prefix=public_prefix,
+                image_generator=image_generator,
             )
-        else:
-            attempt_prompts.append(
-                (
-                    simple_subject,
-                    f"{simple_subject}。只画指定主体，不要扩写成复杂装饰框。",
-                )
-            )
-        record = {
-            "slotId": slot_id,
-            "kind": kind,
-            "subjectPrompt": subject_prompt,
-            "attempts": [],
-        }
-        generated = None
-        selected_attempt = None
-        for attempt_index, (attempt_subject, attempt_prompt) in enumerate(
-            attempt_prompts,
-            start=1,
-        ):
-            generation_slot = {
-                **slot,
-                "kind": kind,
-                "subjectPrompt": attempt_subject,
-                "posterPrompt": poster_prompt,
-            }
-            generation_slot.pop("_lastGenerationError", None)
-            try:
-                candidate = image_generator(
-                    generation_slot,
-                    attempt_prompt,
-                    palette,
-                    output_dir,
-                    public_prefix,
-                )
-            except Exception as error:
-                candidate = None
-                generation_slot["_lastGenerationError"] = str(error)
-            validation = (
-                candidate.get("validation")
-                if isinstance(candidate, dict)
-                else None
-            )
-            if validation is None:
-                validation = generation_slot.get("_lastValidation")
-            allowed = (
-                validation.get("allowed", True)
-                if isinstance(validation, dict)
-                else True
-            )
-            record["attempts"].append({
-                "attempt": attempt_index,
-                "expectedSubject": attempt_subject,
-                "prompt": attempt_prompt,
-                "fullPrompt": (
-                    candidate.get("generationPrompt", "")
-                    if isinstance(candidate, dict)
-                    else ""
-                ),
-                "asset": candidate.get("src") if isinstance(candidate, dict) else "",
-                "rawAsset": generation_slot.get("_lastRawPath", ""),
-                "cutoutDiagnostics": generation_slot.get("_lastTransparency"),
-                "salvage": generation_slot.get("_lastSalvage"),
-                "validation": validation,
-                "error": generation_slot.get("_lastGenerationError", ""),
-            })
-            if candidate and allowed:
-                generated = candidate
-                selected_attempt = attempt_index
-                break
-        if generation_log is not None:
-            generation_log[slot_id] = record
+            futures[future] = slot
+        for future in as_completed(futures):
+            result = future.result()
+            slot_id = result["slotId"]
+            results_by_id[slot_id] = result
+            if generation_log is not None:
+                generation_log[slot_id] = result["record"]
+            if on_progress:
+                if result["generated"]:
+                    message = f"已生成装饰「{result['subjectPrompt'] or slot_id}」"
+                else:
+                    message = f"未生成装饰「{result['subjectPrompt'] or slot_id}」，已留空"
+                on_progress({
+                    "slotId": slot_id,
+                    "status": "done",
+                    "message": message,
+                })
+
+    resolved: list[dict[str, Any]] = []
+    for slot in slots:
+        result = results_by_id[str(slot["slotId"])]
+        slot_id = result["slotId"]
+        index = result["index"]
+        record = result["record"]
+        generated = result["generated"]
         if generated:
             element = append_decoration(
                 document,
@@ -420,46 +492,19 @@ def fill_required_decoration_slots(
                 "generated",
             )
             element["selectionReason"] = (
-                f"第 {selected_attempt} 次生成通过主体语义校验"
+                f"第 {result['selectedAttempt']} 次生成通过主体语义校验"
             )
             record["selected"] = {
                 "source": generated.get("src", ""),
                 "sourceStrategy": "generated",
                 "reason": element["selectionReason"],
             }
-            resolved.append(element)
+        else:
+            record["selected"] = {
+                "source": "",
+                "sourceStrategy": "skipped",
+                "reason": "生成或验收失败，装饰槽位留空",
+            }
             continue
-
-        try:
-            procedural = _procedural_asset(
-                slot,
-                subject_prompt or poster_prompt,
-                palette,
-                output_dir,
-                public_prefix,
-            )
-            element = append_decoration(
-                document,
-                slot,
-                procedural,
-                f"decoration-{slot_id}-{index}",
-                "procedural",
-            )
-            element["selectionReason"] = (
-                "两次图片生成均未通过抠图或语义验收，使用语义化兜底装饰"
-            )
-        except Exception:
-            element = _append_shape_fallback(
-                document,
-                slot,
-                palette,
-                f"decoration-{slot_id}-{index}",
-                "素材文件写入失败，使用形状层兜底",
-            )
-        record["selected"] = {
-            "source": element.get("src", ""),
-            "sourceStrategy": element.get("sourceStrategy", "shape"),
-            "reason": element.get("selectionReason", ""),
-        }
         resolved.append(element)
     return resolved

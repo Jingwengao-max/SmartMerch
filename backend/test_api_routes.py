@@ -35,6 +35,16 @@ class ApiRouteContractTests(unittest.TestCase):
         paths = app.openapi()["paths"]
         self.assertIn("post", paths["/api/generate"])
 
+    def test_local_template_and_editor_routes_survive_sync(self):
+        paths = app.openapi()["paths"]
+        self.assertIn("post", paths["/api/templates/compile"])
+        self.assertIn("post", paths["/api/templates/analyze-reference"])
+        self.assertIn("post", paths["/api/templates/{template_id}/generate"])
+        self.assertIn("post", paths["/api/templates/{template_id}/generate-async"])
+        self.assertIn("get", paths["/api/generation-jobs/{job_id}"])
+        self.assertIn("post", paths["/api/editor-assets"])
+        self.assertIn("post", paths["/api/editor/background-texture"])
+
 
 class AssetAccessTests(unittest.TestCase):
     @staticmethod

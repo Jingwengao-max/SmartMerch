@@ -81,6 +81,25 @@ class PosterAnalyzerTests(unittest.TestCase):
         self.assertEqual(style["writingMode"], "vertical")
         self.assertEqual(style["fontSize"], 80)
 
+    def test_explicit_horizontal_mode_wins_over_tall_bbox(self):
+        style = _normalize_text_style({
+            "text": "横向标题",
+            "style": {
+                "fontSize": 72,
+                "writingMode": "horizontal",
+            },
+        }, [0.1, 0.1, 0.25, 0.55], 1440, 1080)
+        self.assertEqual(style["writingMode"], "horizontal")
+        self.assertEqual(style["writingModeSource"], "vision")
+
+    def test_missing_mode_prefers_horizontal_when_copy_can_fit(self):
+        style = _normalize_text_style({
+            "text": "横向标题",
+            "style": {"fontSize": 80},
+        }, [0.1, 0.1, 0.12, 0.55], 1440, 1080)
+        self.assertEqual(style["writingMode"], "horizontal")
+        self.assertEqual(style["writingModeSource"], "inferred")
+
     def test_prepares_downscaled_vision_copy(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "poster.png"
@@ -200,6 +219,57 @@ class PosterAnalyzerTests(unittest.TestCase):
                     patch("poster_analyzer._call_vision", return_value=raw):
                 analysis = analyze_reference(source)
         self.assertEqual(analysis["observations"][0]["fill"], "#336699")
+
+    def test_color_block_uses_product_color_when_raw_fill_matches_background(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "poster.png"
+            image = Image.new("RGB", (160, 200), (245, 242, 225))
+            for y in range(30, 90):
+                for x in range(20, 80):
+                    image.putpixel((x, y), (196, 34, 42))
+            image.save(source)
+            raw = {
+                "style": {
+                    "adjectives": ["简洁", "温暖", "现代", "克制", "清晰"],
+                    "palette": ["#c4222a", "#f5f2e1"],
+                },
+                "background": {"color": "#f5f2e1"},
+                "decorations": [],
+                "observations": [
+                    {
+                        "id": "product",
+                        "type": "image",
+                        "roleCandidate": "product",
+                        "bbox": {
+                            "left": 0.125,
+                            "top": 0.15,
+                            "right": 0.5,
+                            "bottom": 0.45,
+                        },
+                    },
+                    {
+                        "id": "block",
+                        "type": "image",
+                        "roleCandidate": "colorBlock",
+                        "bbox": {
+                            "left": 0.62,
+                            "top": 0.15,
+                            "right": 0.9,
+                            "bottom": 0.45,
+                        },
+                        "style": {"fill": "#f5f2e1"},
+                    },
+                ],
+            }
+            with patch("poster_analyzer.ai_configured", return_value=True), \
+                    patch("poster_analyzer._call_vision", return_value=raw):
+                analysis = analyze_reference(source)
+        block = next(
+            item for item in analysis["observations"]
+            if item["id"] == "block"
+        )
+        self.assertEqual(block["fill"], "#c4222a")
+        self.assertEqual(analysis["style"]["productColor"], "#c4222a")
 
 
 if __name__ == "__main__":

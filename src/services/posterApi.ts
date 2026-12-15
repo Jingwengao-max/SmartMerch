@@ -39,6 +39,9 @@ export interface PosterElement {
   selectionReason?: string
   src?: string
   content?: string
+  /** Text before width-driven wrapping; used to reflow live while resizing. */
+  sourceContent?: string
+  autoReflow?: boolean
   shape?: 'rect' | 'tech-corner' | 'soft-shadow'
   fill?: string
   opacity?: number
@@ -57,6 +60,7 @@ export interface PosterElement {
   rotation?: number
   zIndex: number
   fontSize?: number
+  preferredFontSize?: number
   referenceFontSize?: number
   fontSizeSource?: 'vision' | 'estimated-from-bbox' | 'vision-clamped-to-bbox' | 'template'
   preserveReferenceFontSize?: boolean
@@ -68,6 +72,8 @@ export interface PosterElement {
   lineSpacings?: number[]
   lineAlignments?: Array<'left' | 'center' | 'right' | 'justify'>
   lineHeight?: number
+  preferredLineHeight?: number
+  preferredLetterSpacing?: number
   flipX?: boolean
   flipY?: boolean
   color?: string
@@ -89,7 +95,15 @@ export interface PosterDocument {
   name: string
   productName?: string
   templateId: string
-  canvas: { width: number; height: number; backgroundImage?: string; backgroundColor?: string }
+  canvas: {
+    width: number
+    height: number
+    backgroundImage?: string
+    backgroundColor?: string
+    backgroundTexture?: 'none' | 'paper' | 'linen' | 'concrete' | 'canvas' | 'grain'
+    backgroundTextureIntensity?: number
+    backgroundTextureScale?: number
+  }
   elements: PosterElement[]
 }
 export interface PosterCandidate extends PosterDocument {
@@ -100,6 +114,22 @@ export interface GenerateResult {
   jobId: string
   input: Record<string, unknown>
   candidates: PosterCandidate[]
+}
+
+export interface GenerationJobEvent {
+  key: string
+  message: string
+  status: 'running' | 'done' | 'failed'
+  updatedAt: string
+}
+
+export interface GenerationJobStatus {
+  jobId: string
+  status: 'queued' | 'running' | 'completed' | 'failed'
+  events: GenerationJobEvent[]
+  current: string
+  result: { jobId: string; document: PosterDocument; previewUrl: string } | null
+  error: string
 }
 
 export interface PosterObservation {
@@ -117,6 +147,15 @@ export interface PosterObservation {
   opacity?: number
   confidence?: number
   assetId?: string
+  crop?: {
+    x: number
+    y: number
+    width: number
+    height: number
+  }
+  blur?: number
+  flipX?: boolean
+  flipY?: boolean
   reviewRequired?: boolean
   style?: Record<string, unknown>
   field?: Record<string, unknown>
@@ -191,6 +230,39 @@ function ensureAssetSession(): Promise<void> {
     throw error
   })
   return assetSessionRequest
+}
+
+export async function uploadEditorAsset(file: File) {
+  await ensureAssetSession()
+  const body = new FormData()
+  body.append('image', file)
+  return parseResponse<{ url: string; width: number; height: number }>(
+    await fetch(`${API_BASE}/api/editor-assets`, {
+      method: 'POST',
+      credentials: 'include',
+      body,
+    }),
+  )
+}
+
+export async function renderEditorBackground(input: {
+  width: number
+  height: number
+  color: string
+  texture: 'none' | 'paper' | 'linen' | 'concrete' | 'canvas' | 'grain'
+  intensity: number
+  scale: number
+  token?: string
+}) {
+  await ensureAssetSession()
+  return parseResponse<{ url: string }>(
+    await fetch(`${API_BASE}/api/editor/background-texture`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }),
+  )
 }
 
 export async function cutoutProduct(file: File) {
@@ -318,17 +390,49 @@ export async function generateFromPosterTemplate(input: {
   image: File
   uploadJobId?: string
   content: Record<string, string | string[]>
+  precut?: boolean
 }): Promise<{ jobId: string; document: PosterDocument; previewUrl: string }> {
   await ensureAssetSession()
   const body = new FormData()
   body.append('image', input.image)
   if (input.uploadJobId) body.append('uploadJobId', input.uploadJobId)
   body.append('content', JSON.stringify(input.content))
+  body.append('precut', String(Boolean(input.precut)))
   return parseResponse<{ jobId: string; document: PosterDocument; previewUrl: string }>(
     await fetch(`${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/generate`, {
       credentials: 'include',
       method: 'POST',
       body,
+    }),
+  )
+}
+
+export async function startPosterTemplateGeneration(input: {
+  templateId: string
+  image: File
+  uploadJobId?: string
+  content: Record<string, string | string[]>
+  precut?: boolean
+}): Promise<{ jobId: string; async: true; statusUrl: string }> {
+  await ensureAssetSession()
+  const body = new FormData()
+  body.append('image', input.image)
+  if (input.uploadJobId) body.append('uploadJobId', input.uploadJobId)
+  body.append('content', JSON.stringify(input.content))
+  body.append('precut', String(Boolean(input.precut)))
+  return parseResponse(
+    await fetch(
+      `${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/generate-async`,
+      { method: 'POST', credentials: 'include', body },
+    ),
+  )
+}
+
+export async function fetchGenerationJob(jobId: string): Promise<GenerationJobStatus> {
+  return parseResponse<GenerationJobStatus>(
+    await fetch(`${API_BASE}/api/generation-jobs/${encodeURIComponent(jobId)}`, {
+      cache: 'no-store',
+      credentials: 'include',
     }),
   )
 }
@@ -434,6 +538,7 @@ export async function generatePosters(input: {
   uploadJobId?: string
   style: string
   copy: CopyVariant
+  precut?: boolean
 }): Promise<GenerateResult> {
   await ensureAssetSession()
   const body = new FormData()
@@ -441,6 +546,7 @@ export async function generatePosters(input: {
   if (input.uploadJobId) body.append('uploadJobId', input.uploadJobId)
   body.append('style', input.style)
   body.append('copy', JSON.stringify(input.copy))
+  body.append('precut', String(Boolean(input.precut)))
   return parseResponse<GenerateResult>(
     await fetch(`${API_BASE}/api/generate`, { method: 'POST', credentials: 'include', body })
   )

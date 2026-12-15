@@ -7,6 +7,9 @@ import hashlib
 import io
 import json
 import os
+import threading
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -18,6 +21,7 @@ from cutout_refinement import (
     matting_mode,
     needs_alpha_refinement,
     soften_alpha_edges as _soften_alpha_edges,
+    solidify_foreground_interior,
 )
 
 
@@ -33,6 +37,7 @@ DECORATION_NO_TEXT_GUARD = (
 )
 _REMBG_SESSION = None
 _REMBG_MODEL = ""
+_REMBG_INIT_LOCK = threading.Lock()
 
 
 def configured() -> bool:
@@ -187,36 +192,23 @@ def _json_bool(value: Any, default: bool = False) -> bool:
     return default
 
 
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
 def _remove_background_with_model(image: Image.Image) -> Image.Image:
     global _REMBG_MODEL, _REMBG_SESSION
     from rembg import new_session, remove
 
-    requested = os.getenv(
-        "DECORATION_REMBG_MODEL",
-        "birefnet-general-lite",
-    ).strip() or "birefnet-general-lite"
-    candidates = list(dict.fromkeys([
-        requested,
-        "isnet-general-use",
-        "u2net",
-    ]))
-    if _REMBG_SESSION is None or _REMBG_MODEL != requested:
-        _REMBG_SESSION = None
-        last_error: Exception | None = None
-        for model in candidates:
-            try:
-                _REMBG_SESSION = new_session(model)
-                _REMBG_MODEL = model
-                break
-            except Exception as error:
-                last_error = error
-        if _REMBG_SESSION is None:
-            raise RuntimeError("无法加载装饰抠图模型。") from last_error
+    session = _get_rembg_session(new_session)
+
+    # ONNX Runtime InferenceSession is thread-safe for concurrent Run calls.
+    # Keep one model in memory, but do not serialize the actual inference.
     def remove_once(*, alpha_matting: bool, post_process_mask: bool,
                     vitmatte: bool = False) -> Image.Image:
         return remove(
             image.convert("RGB"),
-            session=_REMBG_SESSION,
+            session=session,
             alpha_matting=alpha_matting,
             alpha_matting_foreground_threshold=240,
             alpha_matting_background_threshold=10,
@@ -247,6 +239,32 @@ def _remove_background_with_model(image: Image.Image) -> Image.Image:
     return remove_once(alpha_matting=True, post_process_mask=False)
 
 
+def _get_rembg_session(new_session):
+    global _REMBG_MODEL, _REMBG_SESSION
+    requested = os.getenv(
+        "DECORATION_REMBG_MODEL",
+        "birefnet-general-lite",
+    ).strip() or "birefnet-general-lite"
+    candidates = list(dict.fromkeys([
+        requested,
+        "isnet-general-use",
+        "u2net",
+    ]))
+    with _REMBG_INIT_LOCK:
+        if _REMBG_SESSION is not None and _REMBG_MODEL == requested:
+            return _REMBG_SESSION
+        _REMBG_SESSION = None
+        last_error: Exception | None = None
+        for model in candidates:
+            try:
+                _REMBG_SESSION = new_session(model)
+                _REMBG_MODEL = model
+                return _REMBG_SESSION
+            except Exception as error:
+                last_error = error
+        raise RuntimeError("无法加载装饰抠图模型。") from last_error
+
+
 def _transparent_cutout(
     image: Image.Image,
     diagnostics: dict[str, Any] | None = None,
@@ -268,6 +286,7 @@ def _prepare_image(
     diagnostics: dict[str, Any] | None = None,
 ) -> Image.Image | None:
     cutout = _transparent_cutout(payload, diagnostics)
+    cutout = solidify_foreground_interior(cutout, payload)
     bbox = cutout.getchannel("A").getbbox()
     if not bbox:
         if diagnostics is not None:
@@ -462,11 +481,16 @@ def _validate_decoration_asset(
                     "你是严格的装饰素材质检员。只返回JSON："
                     '{"has_text":true/false,"single_subject":true/false,'
                     '"full_poster":true/false,"matches_request":true/false,'
+                    '"related_to_request":true/false,'
                     '"is_real_object":true/false,"is_decorative_frame":true/false,'
-                    '"observed_subject":"画面实际主体","reason":"简短原因"}。'
+                    '"observed_subject":"画面实际主体","relation_reason":"关联依据",'
+                    '"reason":"简短原因"}。'
                     "任何字母、数字、汉字、Logo、水印都算 has_text=true。"
-                    "matches_request 只有在画面清楚呈现期望主体的种类和形状时才为 true；"
-                    "仅仅是漂亮装饰、抽象线条、铁艺框或相似但不相同的物体时必须为 false。"
+                    "matches_request 采用宽松语义：只要主体种类、轮廓、名称含义或常见视觉表现"
+                    "与期望主体存在明确关联就返回 true；材质不同、实体与线框不同、表现风格"
+                    "不同、细节不完全一致，都不能单独作为 false 的理由。"
+                    "related_to_request 专门判断是否沾边；哪怕只是线框、抽象化或简化的同一物象，"
+                    "也返回 true。只有完全无关时才返回 false。"
                     "kind=真实物品 时，is_real_object 表示主体是否是真实可辨识物体，"
                     "is_decorative_frame 表示画面是否被做成边框、铁丝、网格或镂空框。"
                 ),
@@ -518,6 +542,10 @@ def _validate_decoration_asset(
             result.get("matches_request"),
             True,
         )
+        related_to_request = _json_bool(
+            result.get("related_to_request"),
+            matches_request,
+        )
         is_real_object = _json_bool(result.get("is_real_object"), True)
         is_decorative_frame = _json_bool(
             result.get("is_decorative_frame"),
@@ -527,13 +555,10 @@ def _validate_decoration_asset(
         # for line art and natural objects. Only explicit text blocks delivery;
         # the remaining flags are logged and drive a softer semantic retry.
         hard_failure = has_text
-        semantic_match = matches_request
-        if kind == "真实物品":
-            semantic_match = (
-                semantic_match
-                and is_real_object
-                and not is_decorative_frame
-            )
+        # The visual planner is intentionally permissive. Once text is ruled
+        # out, material, rendering style, wireframe treatment and whether the
+        # result is a literal photograph of the requested object do not block.
+        semantic_match = related_to_request or matches_request
         return {
             "checked": True,
             "allowed": not hard_failure and semantic_match,
@@ -542,14 +567,16 @@ def _validate_decoration_asset(
             "singleSubject": single_subject,
             "fullPoster": full_poster,
             "matchesRequest": matches_request,
+            "relatedToRequest": related_to_request,
             "isRealObject": is_real_object,
             "isDecorativeFrame": is_decorative_frame,
             "observedSubject": str(result.get("observed_subject", ""))[:300],
+            "relationReason": str(result.get("relation_reason", ""))[:500],
             "reason": str(result.get("reason", ""))[:500],
         }
     except Exception as error:
-        # A temporarily unavailable QA endpoint should not silently replace a
-        # generated asset with an unrelated procedural shape.
+        # A temporarily unavailable QA endpoint should not discard a generated
+        # asset; failed generation slots are left empty by the service layer.
         return {
             "checked": False,
             "allowed": True,
@@ -565,8 +592,20 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
     """Generate and normalize one isolated decoration; return None on any failure."""
     raw_image: Image.Image | None = None
     raw_public_path = ""
+    timings: dict[str, Any] = {"startedAt": _utc_now()}
+    slot["_lastTimings"] = timings
+
+    def finalize_timings() -> None:
+        timings["finishedAt"] = _utc_now()
+        timings["totalMs"] = round(
+            time.perf_counter() * 1000 - timings.pop("_startedMonotonicMs"),
+            1,
+        )
+
+    timings["_startedMonotonicMs"] = round(time.perf_counter() * 1000, 1)
 
     def fail(reason: str) -> None:
+        finalize_timings()
         slot["_lastGenerationError"] = reason[:500]
         return None
 
@@ -621,10 +660,15 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
         try:
             with Image.open(target) as cached:
                 cached.load()
+                validation_started = time.perf_counter()
                 validation = _validate_decoration_asset(
                     target,
                     expected_subject,
                     kind,
+                )
+                timings["validationMs"] = round(
+                    (time.perf_counter() - validation_started) * 1000,
+                    1,
                 )
                 if validation.get("hardFailure"):
                     slot["_lastValidation"] = validation
@@ -633,6 +677,7 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
                         "生成素材包含文字："
                         + str(validation.get("reason", ""))
                     )
+                finalize_timings()
                 return {
                     "id": f"generated-{digest}",
                     "name": "生成装饰",
@@ -681,10 +726,16 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
                     ),
                 },
             }
+            request_started = time.perf_counter()
             response = requests.post(endpoint, headers=headers, json=payload, timeout=180)
             if response.status_code == 400:
                 payload["parameters"].pop("negative_prompt", None)
                 response = requests.post(endpoint, headers=headers, json=payload, timeout=180)
+            timings["modelRequestMs"] = round(
+                (time.perf_counter() - request_started) * 1000,
+                1,
+            )
+            timings["modelResponseAt"] = _utc_now()
             response.raise_for_status()
             response_payload = response.json()
             choices = (
@@ -706,9 +757,14 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
                 image_url = str(results[0].get("url", "")) if results else ""
             if not image_url:
                 return fail("图片生成接口没有返回图片地址")
+            download_started = time.perf_counter()
             downloaded = requests.get(image_url, timeout=90)
             downloaded.raise_for_status()
             raw = downloaded.content
+            timings["imageDownloadMs"] = round(
+                (time.perf_counter() - download_started) * 1000,
+                1,
+            )
         else:
             payload = {
                 "model": model,
@@ -717,10 +773,16 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
                 "n": 1,
                 "response_format": "b64_json",
             }
+            request_started = time.perf_counter()
             response = requests.post(endpoint, headers=headers, json=payload, timeout=180)
             if response.status_code == 400:
                 payload.pop("response_format", None)
                 response = requests.post(endpoint, headers=headers, json=payload, timeout=180)
+            timings["modelRequestMs"] = round(
+                (time.perf_counter() - request_started) * 1000,
+                1,
+            )
+            timings["modelResponseAt"] = _utc_now()
             response.raise_for_status()
             data = response.json().get("data", [])
             if not data:
@@ -729,21 +791,32 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
             if first.get("b64_json"):
                 raw = base64.b64decode(first["b64_json"])
             elif first.get("url"):
+                download_started = time.perf_counter()
                 downloaded = requests.get(first["url"], timeout=90)
                 downloaded.raise_for_status()
                 raw = downloaded.content
+                timings["imageDownloadMs"] = round(
+                    (time.perf_counter() - download_started) * 1000,
+                    1,
+                )
             else:
                 return fail("图片生成接口返回格式不受支持")
         diagnostics: dict[str, Any] = {}
         with Image.open(io.BytesIO(raw)) as opened:
             raw_image = opened.copy()
+            cutout_started = time.perf_counter()
             prepared = _prepare_image(
                 raw_image,
                 slot,
                 diagnostics=diagnostics,
             )
+            timings["cutoutMs"] = round(
+                (time.perf_counter() - cutout_started) * 1000,
+                1,
+            )
+            timings["cutoutFinishedAt"] = _utc_now()
+        slot["_lastTransparency"] = diagnostics
         if prepared is None:
-            slot["_lastTransparency"] = diagnostics
             preserve_raw(digest)
             return fail(
                 "图片背景或主体透明度处理失败："
@@ -751,11 +824,17 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
             )
         output_dir.mkdir(parents=True, exist_ok=True)
         prepared.save(target, optimize=True)
+        validation_started = time.perf_counter()
         validation = _validate_decoration_asset(
             target,
             expected_subject,
             kind,
         )
+        timings["validationMs"] = round(
+            (time.perf_counter() - validation_started) * 1000,
+            1,
+        )
+        timings["validationFinishedAt"] = _utc_now()
         if validation.get("hardFailure") and validation.get("hasText"):
             salvaged, removed_pixels = _remove_detached_alpha_artifacts(prepared)
             if removed_pixels:
@@ -766,10 +845,15 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
                 }
                 prepared = salvaged
                 prepared.save(target, optimize=True)
+                second_validation_started = time.perf_counter()
                 validation = _validate_decoration_asset(
                     target,
                     expected_subject,
                     kind,
+                )
+                timings["secondValidationMs"] = round(
+                    (time.perf_counter() - second_validation_started) * 1000,
+                    1,
                 )
         if not validation.get("allowed", True):
             preserve_raw(digest)
@@ -780,6 +864,7 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
                 "生成素材包含文字："
                 + str(validation.get("reason", ""))
             )
+        finalize_timings()
         return {
             "id": f"generated-{digest}",
             "name": "生成装饰",

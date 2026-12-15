@@ -6,6 +6,8 @@ import csv
 import io
 import json
 import os
+import re
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -33,9 +35,16 @@ from poster_design_source import (
 from poster_analyzer import analyze_reference
 from quality_evaluator import evaluate_document
 from cloud_persistence import save_feedback
-from template_compiler import compile_analysis
+from generation_jobs import (
+    complete as complete_generation_job,
+    create as create_generation_job,
+    event as generation_job_event,
+    fail as fail_generation_job,
+    get as get_generation_job,
+)
+from template_compiler import GENERATED_IMAGE_ROLES, compile_analysis
 from template_copywriter import generate_template_copy, refine_template_copy
-from template_instantiate import instantiate_template
+from template_instantiate import extract_product_color, instantiate_template
 from template_store import (
     list_templates as list_dynamic_templates,
     load_template as load_dynamic_template,
@@ -166,6 +175,80 @@ init_db()
 
 def _public(path: Path) -> str:
     return f"/generated/{path.relative_to(GENERATED_DIR).as_posix()}"
+
+
+@app.post("/api/editor-assets", dependencies=[Depends(limit_image_jobs)])
+async def upload_editor_asset(
+    request: Request,
+    response: Response,
+    image: UploadFile = File(...),
+):
+    """Store a user-supplied image for editable image layers."""
+    asset_session(request, response)
+    suffix = Path(image.filename or "asset.png").suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(400, "请上传 PNG、JPG 或 WEBP 图片。")
+    target_dir = GENERATED_DIR / "editor_assets"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"{uuid.uuid4().hex}{suffix}"
+    target.write_bytes(image.file.read())
+    try:
+        with Image.open(target) as opened:
+            dimensions = [opened.width, opened.height]
+            opened.verify()
+    except Exception as error:
+        target.unlink(missing_ok=True)
+        raise HTTPException(400, "上传的图片无法读取。") from error
+    return {
+        "url": _public(target),
+        "width": dimensions[0],
+        "height": dimensions[1],
+    }
+
+
+@app.post("/api/editor/background-texture", dependencies=[Depends(limit_image_jobs)])
+def render_editor_background(
+    payload: dict[str, Any],
+    request: Request,
+    response: Response,
+):
+    """Regenerate only the editable poster background texture."""
+    asset_session(request, response)
+    try:
+        width = int(payload.get("width", 0))
+        height = int(payload.get("height", 0))
+        color = str(payload.get("color", "")).strip()
+        texture = str(payload.get("texture", "none")).strip().lower()
+        intensity = float(payload.get("intensity", 0.12))
+        scale = float(payload.get("scale", 1.0))
+        token = str(payload.get("token", "editor"))
+    except (TypeError, ValueError) as error:
+        raise HTTPException(400, "背景纹理参数无效。") from error
+    if not 1 <= width <= 4096 or not 1 <= height <= 4096:
+        raise HTTPException(400, "背景尺寸必须在 1 到 4096 像素之间。")
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise HTTPException(400, "背景颜色必须是 #rrggbb。")
+    if texture not in {"none", "paper", "linen", "concrete", "canvas", "grain"}:
+        raise HTTPException(400, "背景纹理类型无效。")
+
+    target_dir = GENERATED_DIR / "editor_assets"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"background_{uuid.uuid4().hex}.jpg"
+    image = build_textured_background(
+        (width, height),
+        color,
+        texture=texture,
+        intensity=intensity,
+        scale=scale,
+        token=token,
+    )
+    image.save(target, quality=94, optimize=True)
+    return {"url": _public(target)}
+
+
+def _use_precut_product(source: Path, target: Path) -> Image.Image:
+    """Crop an already segmented RGBA product without running segmentation again."""
+    return prepare_product(source, target, GENERATED_DIR, "", precut=True)
 
 
 app.include_router(create_cutout_router(GENERATED_DIR, _public))
@@ -353,6 +436,330 @@ def update_poster_template(template_id: str, payload: dict[str, Any]):
         raise HTTPException(400, str(error)) from error
 
 
+@app.get("/api/generation-jobs/{job_id}")
+def generation_job_status(job_id: str, request: Request):
+    require_job(GENERATED_DIR / "template_jobs" / job_id, request)
+    job = get_generation_job(job_id)
+    if job is None:
+        raise HTTPException(404, "找不到生成任务。")
+    return job
+
+
+def _run_async_dynamic_generation(
+    job_id: str,
+    template_id: str,
+    template: dict[str, Any],
+    content: dict[str, Any],
+    source: Path,
+    job_dir: Path,
+    upload_job_id: str,
+    precut: bool,
+) -> None:
+    try:
+        generation_job_event(
+            job_id,
+            "正在抠取商品",
+            key="product-cutout",
+            status="running",
+        )
+        product_path = job_dir / "product_cutout.png"
+        product = prepare_product(
+            source,
+            product_path,
+            GENERATED_DIR,
+            upload_job_id,
+            precut=precut,
+        )
+        product_visible_ratio = _visible_alpha_ratio(product)
+        product_features = extract_product_features(product)
+        product_color = extract_product_color(product)
+        generation_job_event(
+            job_id,
+            "已完成商品抠图",
+            key="product-cutout",
+            status="done",
+        )
+
+        width = int(template["canvas"]["width"])
+        height = int(template["canvas"]["height"])
+        background_config = template.get("background") or {}
+        palette = (template.get("style") or {}).get("palette") or []
+        background_color = str(
+            background_config.get("color") or (palette[0] if palette else "#f5f5f5")
+        )
+        background_path = job_dir / "background_solid.jpg"
+        build_textured_background(
+            (width, height),
+            background_color,
+            texture=background_config.get("texture", "none"),
+            intensity=background_config.get("textureIntensity", 0.12),
+            scale=background_config.get("textureScale", 1.0),
+            token=job_id,
+        ).save(background_path, quality=94)
+
+        generation_job_event(
+            job_id,
+            "正在应用模板排版",
+            key="template-layout",
+            status="running",
+        )
+        document = instantiate_template(
+            template,
+            content,
+            product_url=_public(product_path),
+            background_url=_public(background_path),
+            product_size=product.size,
+            product_visible_ratio=product_visible_ratio,
+            product_color=product_color,
+            document_id=f"template_{job_id}",
+        )
+        generation_job_event(
+            job_id,
+            "已完成模板文字与商品排版",
+            key="template-layout",
+            status="done",
+        )
+
+        decoration_slots = []
+        for layer_index, layer in enumerate(template.get("layers", []), start=1):
+            if (
+                layer.get("type") != "image"
+                or layer.get("role") not in GENERATED_IMAGE_ROLES
+                or layer.get("assetId")
+                or layer.get("src")
+            ):
+                continue
+            bbox = layer.get("bbox") or []
+            if not isinstance(bbox, list) or len(bbox) != 4:
+                continue
+            decoration_slots.append({
+                "slotId": str(layer.get("id") or f"decoration_{layer_index}"),
+                "role": str(layer.get("role", "decoration")),
+                "x": round(float(bbox[0]) * width),
+                "y": round(float(bbox[1]) * height),
+                "width": max(1, round(float(bbox[2]) * width)),
+                "height": max(1, round(float(bbox[3]) * height)),
+                "bboxAspect": round(
+                    float(bbox[2]) / max(0.000001, float(bbox[3])),
+                    6,
+                ),
+                "position": _slot_position(bbox),
+                "importance": str(layer.get("importance", "secondary")),
+                "description": str(layer.get("description", "")),
+                "rotation": float(layer.get("rotation", 0)),
+                "zIndex": int(layer.get("zIndex", 2)),
+                "opacity": float(layer.get("opacity", 0.9)),
+            })
+
+        template_decorations = {
+            str(item.get("id")): item
+            for item in (template.get("decorations") or [])
+            if isinstance(item, dict) and item.get("id")
+        }
+        for slot in decoration_slots:
+            metadata = template_decorations.get(slot["slotId"], {})
+            is_geometric = slot.get("role") == "geometricPattern"
+            slot["function"] = str(metadata.get(
+                "function",
+                "版式几何装饰" if is_geometric else "装饰",
+            ))
+            slot["kind"] = str(metadata.get(
+                "kind",
+                "几何图案" if is_geometric else "图形",
+            ))
+
+        product_title = ""
+        for title_key in ("title", "productName", "subtitle", "name"):
+            candidate = content.get(title_key)
+            if isinstance(candidate, str) and candidate.strip():
+                product_title = candidate.strip()
+                break
+        if not product_title:
+            product_title = next(
+                (
+                    str(value).strip()
+                    for value in content.values()
+                    if isinstance(value, str) and str(value).strip()
+                ),
+                "",
+            )
+        product_context = {
+            "name": product_title or "未提供",
+            "shape": str(product_features.get("shape", "未知")),
+            "mainColorRgb": list(product_features.get("mean_rgb", [])),
+        }
+
+        decoration_generation_log: dict[str, Any] = {}
+        if decoration_slots:
+            generation_job_event(
+                job_id,
+                "正在规划装饰题材",
+                key="decoration-plan",
+                status="running",
+            )
+            decoration_plan_path = job_dir / "decoration_plan.json"
+            decoration_intents = [
+                {
+                    "id": slot["slotId"],
+                    "function": slot.get("function", "装饰"),
+                    "kind": slot.get("kind", "图形"),
+                    "importance": slot.get("importance", "secondary"),
+                    "description": slot.get("description", ""),
+                    "bbox": [
+                        slot.get("x", 0),
+                        slot.get("y", 0),
+                        slot.get("width", 0),
+                        slot.get("height", 0),
+                    ],
+                }
+                for slot in decoration_slots
+            ]
+            decoration_plan = compose_decoration_prompts(
+                style=[
+                    str(item)
+                    for item in ((template.get("style") or {}).get("adjectives") or [])
+                ],
+                decorations=decoration_intents,
+                product_title=product_title,
+                log_path=decoration_plan_path,
+                metadata={"jobId": job_id, "templateId": template_id},
+                product_context=product_context,
+            )
+            slot_prompts = {
+                item["id"]: item["item"]
+                for item in decoration_plan.get("decorations", [])
+            }
+            visual_styles = {
+                item["id"]: item["style"]
+                for item in decoration_plan.get("decorations", [])
+            }
+            for slot in decoration_slots:
+                slot["visualStyle"] = visual_styles.get(slot["slotId"], "")
+                slot["product"] = dict(product_context)
+            generation_job_event(
+                job_id,
+                "已完成装饰规划",
+                key="decoration-plan",
+                status="done",
+            )
+            decoration_style = "、".join([
+                *[
+                    str(value).strip()
+                    for value in (
+                        (template.get("style") or {}).get("adjectives") or []
+                    )
+                    if str(value).strip()
+                ],
+                str((template.get("style") or {}).get("category", "")).strip(),
+                str((template.get("style") or {}).get("tone", "")).strip(),
+            ])
+            decoration_query = (
+                f"装饰视觉风格：{decoration_style or '与模板一致'}。"
+                f"当前商品：{product_title or '未提供商品名'}；"
+                f"商品轮廓：{product_features.get('shape', '未知')}，"
+                f"商品主色RGB={product_features.get('mean_rgb', [])}。"
+            )
+            fill_required_decoration_slots(
+                document,
+                decoration_slots,
+                poster_prompt=decoration_query,
+                slot_prompts=slot_prompts,
+                palette=palette,
+                output_dir=job_dir / "decorations",
+                public_prefix=_public(job_dir / "decorations"),
+                generation_log=decoration_generation_log,
+                on_progress=lambda item: generation_job_event(
+                    job_id,
+                    str(item.get("message", "")),
+                    key=f"decoration-{item.get('slotId', '')}",
+                    status=str(item.get("status", "running")),
+                ),
+            )
+            _append_decoration_generation_plan(
+                decoration_plan_path,
+                decoration_slots,
+                slot_prompts,
+                decoration_query,
+                decoration_generation_log,
+            )
+
+        generation_job_event(
+            job_id,
+            "正在合成最终画面",
+            key="final-render",
+            status="running",
+        )
+        preview_path = job_dir / "preview.jpg"
+        _render(document).save(preview_path, quality=94)
+        generation_job_event(
+            job_id,
+            "已完成最终画面",
+            key="final-render",
+            status="done",
+        )
+        complete_generation_job(job_id, {
+            "jobId": job_id,
+            "document": document,
+            "previewUrl": _public(preview_path),
+        })
+    except Exception as error:
+        fail_generation_job(job_id, f"模板生成失败：{error}")
+
+
+@app.post(
+    "/api/templates/{template_id}/generate-async",
+    dependencies=[Depends(limit_image_jobs)],
+)
+def generate_from_dynamic_template_async(
+    request: Request,
+    response: Response,
+    template_id: str,
+    image: UploadFile = File(...),
+    content_json: str = Form("{}", alias="content"),
+    upload_job_id: str = Form("", alias="uploadJobId"),
+    precut: bool = Form(False),
+):
+    suffix = Path(image.filename or "product.png").suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(400, "请上传 PNG、JPG 或 WEBP 商品图片。")
+    try:
+        template = load_dynamic_template(template_id, DYNAMIC_TEMPLATE_DIR)
+        content = json.loads(content_json)
+        if not isinstance(content, dict):
+            raise ValueError("content 必须是 JSON 对象。")
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except (ValueError, json.JSONDecodeError) as error:
+        raise HTTPException(400, str(error)) from error
+    if upload_job_id:
+        require_upload_job(GENERATED_DIR, upload_job_id, request)
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = GENERATED_DIR / "template_jobs" / job_id
+    create_job(job_dir, request, response)
+    source = job_dir / f"source{suffix}"
+    source.write_bytes(image.file.read())
+    create_generation_job(job_id)
+    threading.Thread(
+        target=_run_async_dynamic_generation,
+        args=(
+            job_id,
+            template_id,
+            template,
+            content,
+            source,
+            job_dir,
+            upload_job_id,
+            precut,
+        ),
+        daemon=True,
+    ).start()
+    return {
+        "jobId": job_id,
+        "async": True,
+        "statusUrl": f"/api/generation-jobs/{job_id}",
+    }
+
+
 @app.post("/api/templates/{template_id}/generate", dependencies=[Depends(limit_image_jobs)])
 def generate_from_dynamic_template(
     request: Request,
@@ -361,6 +768,7 @@ def generate_from_dynamic_template(
     image: UploadFile = File(...),
     content_json: str = Form("{}", alias="content"),
     upload_job_id: str = Form("", alias="uploadJobId"),
+    precut: bool = Form(False),
 ):
     suffix = Path(image.filename or "product.png").suffix.lower()
     if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
@@ -384,9 +792,16 @@ def generate_from_dynamic_template(
     source.write_bytes(image.file.read())
     try:
         product_path = job_dir / "product_cutout.png"
-        product = prepare_product(source, product_path, GENERATED_DIR, upload_job_id)
+        product = prepare_product(
+            source,
+            product_path,
+            GENERATED_DIR,
+            upload_job_id,
+            precut=precut,
+        )
         product_visible_ratio = _visible_alpha_ratio(product)
         product_features = extract_product_features(product)
+        product_color = extract_product_color(product)
         width = int(template["canvas"]["width"])
         height = int(template["canvas"]["height"])
         background_path = job_dir / "background_solid.jpg"
@@ -411,13 +826,16 @@ def generate_from_dynamic_template(
             background_url=_public(background_path),
             product_size=product.size,
             product_visible_ratio=product_visible_ratio,
+            product_color=product_color,
             document_id=f"template_{job_id}",
         )
         decoration_slots = []
         for layer_index, layer in enumerate(template.get("layers", []), start=1):
             if (
                 layer.get("type") != "image"
-                or layer.get("role") != "decoration"
+                or layer.get("role") not in GENERATED_IMAGE_ROLES
+                or layer.get("assetId")
+                or layer.get("src")
             ):
                 continue
             bbox = layer.get("bbox") or []
@@ -425,6 +843,7 @@ def generate_from_dynamic_template(
                 continue
             decoration_slots.append({
                 "slotId": str(layer.get("id") or f"decoration_{layer_index}"),
+                "role": str(layer.get("role", "decoration")),
                 "x": round(float(bbox[0]) * width),
                 "y": round(float(bbox[1]) * height),
                 "width": max(1, round(float(bbox[2]) * width)),
@@ -447,19 +866,28 @@ def generate_from_dynamic_template(
         }
         for slot in decoration_slots:
             metadata = template_decorations.get(slot["slotId"], {})
-            slot["function"] = str(metadata.get("function", "装饰"))
-            slot["kind"] = str(metadata.get("kind", "图形"))
+            is_geometric = slot.get("role") == "geometricPattern"
+            slot["function"] = str(metadata.get(
+                "function",
+                "版式几何装饰" if is_geometric else "装饰",
+            ))
+            slot["kind"] = str(metadata.get(
+                "kind",
+                "几何图案" if is_geometric else "图形",
+            ))
         decoration_intents = [
             {
                 "id": slot["slotId"],
-                "function": str(
-                    template_decorations.get(slot["slotId"], {}).get("function", "装饰")
-                ),
-                "kind": str(
-                    template_decorations.get(slot["slotId"], {}).get("kind", "图形")
-                ),
+                "function": slot.get("function", "装饰"),
+                "kind": slot.get("kind", "图形"),
                 "importance": slot.get("importance", "secondary"),
                 "description": str(slot.get("description", "")),
+                    "bbox": [
+                        slot.get("x", 0),
+                        slot.get("y", 0),
+                        slot.get("width", 0),
+                        slot.get("height", 0),
+                    ],
             }
             for slot in decoration_slots
         ]
@@ -654,6 +1082,7 @@ def instantiate_poster_template(payload: dict[str, Any]):
             background_url=str(payload.get("backgroundUrl", "")),
             product_size=product_size,
             product_visible_ratio=max(0.02, min(1.0, product_visible_ratio)),
+            product_color=str(payload.get("productColor", "")).strip() or None,
             document_id=str(payload.get("documentId", "poster_001")),
         )
     except (KeyError, TypeError, ValueError) as error:

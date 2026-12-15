@@ -39,13 +39,21 @@ class TemplateInstantiateTests(unittest.TestCase):
         self.assertEqual(len(document["elements"]), 4)
 
         title = next(item for item in document["elements"] if item["id"] == "title")
-        self.assertEqual(title["content"], "冬日新品")
+        self.assertEqual(title["content"], "冬日\n新品")
         self.assertEqual((title["x"], title["y"]), (86, 86))
         self.assertEqual(title["fontFamily"], "serif")
         self.assertEqual(title["textAlign"], "center")
         self.assertEqual(title["opacity"], 0.85)
         self.assertEqual(title["referenceFontSize"], 108)
-        self.assertEqual(title["fontSize"], 108)
+        self.assertLess(title["fontSize"], title["referenceFontSize"])
+        self.assertEqual(title["lineAlignments"], ["justify", "justify"])
+        self.assertEqual(title["sourceContent"], "冬日新品")
+        self.assertFalse(title["autoReflow"])
+        self.assertEqual(title["preferredFontSize"], title["fontSize"])
+        body = next(item for item in document["elements"] if item["id"] == "feature")
+        self.assertEqual(body["sourceContent"], "层层酥脆 奶香浓郁")
+        self.assertTrue(body["autoReflow"])
+        self.assertEqual(body["preferredFontSize"], body["fontSize"])
 
     def test_rotated_template_layer_produces_rotated_element(self):
         title_layer = next(
@@ -131,6 +139,25 @@ class TemplateInstantiateTests(unittest.TestCase):
         self.assertEqual(document["canvas"]["backgroundColor"], "#123456")
         self.assertNotIn("backgroundImage", document["canvas"])
 
+    def test_preserves_editable_background_texture_settings(self):
+        self.template["background"].update({
+            "color": "#f5f0e6",
+            "texture": "linen",
+            "textureIntensity": 0.18,
+            "textureScale": 1.6,
+        })
+        document = instantiate_template(
+            self.template,
+            {"title": "新品", "feature": "卖点", "footer": "底部"},
+            product_url="/generated/new_product.png",
+        )
+        self.assertEqual(document["canvas"]["backgroundTexture"], "linen")
+        self.assertEqual(
+            document["canvas"]["backgroundTextureIntensity"],
+            0.18,
+        )
+        self.assertEqual(document["canvas"]["backgroundTextureScale"], 1.6)
+
     def test_color_block_shape_keeps_exact_fill_and_geometry(self):
         self.template["layers"].append({
             "id": "color-block",
@@ -152,6 +179,27 @@ class TemplateInstantiateTests(unittest.TestCase):
         self.assertEqual(block["fill"], "#416b82")
         self.assertEqual(block["rotation"], 12.5)
         self.assertAlmostEqual(block["opacity"], 0.72)
+
+    def test_color_block_matching_background_uses_uploaded_product_color(self):
+        self.template["background"]["color"] = "#f2eadf"
+        self.template["layers"].append({
+            "id": "color-block",
+            "type": "shape",
+            "role": "colorBlock",
+            "bbox": [0.7, 0.1, 0.2, 0.3],
+            "zIndex": 3,
+            "opacity": 1,
+            "style": {"shape": "rect", "fill": "#f2eadf"},
+        })
+        document = instantiate_template(
+            self.template,
+            {"title": "新品", "feature": "卖点", "footer": "底部"},
+            product_url="/generated/new_product.png",
+            product_color="#176aaf",
+        )
+        block = next(item for item in document["elements"] if item["id"] == "color-block")
+        self.assertEqual(block["fill"], "#176aaf")
+        self.assertEqual(document["productColor"], "#176aaf")
 
     def test_missing_copy_does_not_fall_back_to_reference_poster_text(self):
         template = json.loads(json.dumps(self.template))
@@ -192,7 +240,7 @@ class TemplateInstantiateTests(unittest.TestCase):
             document["typography"]["bodyFont"]["fontId"],
         )
 
-    def test_template_text_keeps_reference_size_and_clips_overflow(self):
+    def test_horizontal_title_uses_fixed_rows_and_fits_box(self):
         document = instantiate_template(
             self.template,
             {
@@ -208,8 +256,11 @@ class TemplateInstantiateTests(unittest.TestCase):
             if item.get("id") == "title"
         )
         self.assertTrue(title["preserveReferenceFontSize"])
-        self.assertEqual(title["fontSize"], title["referenceFontSize"])
-        self.assertFalse(text_box_report(title)["fits"])
+        self.assertEqual(
+            [len(line) for line in title["content"].splitlines()],
+            [3, 3, 3],
+        )
+        self.assertTrue(text_box_report(title)["fits"])
 
     def test_skips_image_regions_without_extracted_assets(self):
         template = json.loads(json.dumps(self.template))
@@ -231,7 +282,36 @@ class TemplateInstantiateTests(unittest.TestCase):
             item["id"] == "decoration-placeholder" for item in document["elements"]
         ))
 
-    def test_longer_copy_does_not_shrink_reference_font_size(self):
+    def test_keeps_uploaded_editor_image_and_crop(self):
+        template = json.loads(json.dumps(self.template))
+        template["layers"].append({
+            "id": "uploaded-ornament",
+            "type": "image",
+            "role": "decoration",
+            "bbox": [0.7, 0.1, 0.1, 0.1],
+            "zIndex": 2,
+            "assetId": "/generated/editor_assets/ornament.png",
+            "crop": {"x": 0.1, "y": 0.2, "width": 0.7, "height": 0.6},
+        })
+        document = instantiate_template(
+            template,
+            {"title": "新品", "feature": "卖点", "footer": "底部"},
+            product_url="/generated/new_product.png",
+        )
+        ornament = next(
+            item for item in document["elements"]
+            if item["id"] == "uploaded-ornament"
+        )
+        self.assertEqual(
+            ornament["src"],
+            "/generated/editor_assets/ornament.png",
+        )
+        self.assertEqual(
+            ornament["crop"],
+            {"x": 0.1, "y": 0.2, "width": 0.7, "height": 0.6},
+        )
+
+    def test_longer_copy_keeps_fixed_title_distribution(self):
         document = instantiate_template(
             self.template,
             {
@@ -244,8 +324,11 @@ class TemplateInstantiateTests(unittest.TestCase):
         )
         title = next(item for item in document["elements"] if item["id"] == "title")
         self.assertEqual(title["referenceFontSize"], 108)
-        self.assertEqual(title["fontSize"], title["referenceFontSize"])
-        self.assertLessEqual(len(title["content"].splitlines()), 2)
+        self.assertLessEqual(title["fontSize"], title["referenceFontSize"])
+        self.assertEqual(
+            [len(line) for line in title["content"].splitlines()],
+            [3, 3, 3],
+        )
 
 
 if __name__ == "__main__":

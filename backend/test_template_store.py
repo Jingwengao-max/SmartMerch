@@ -62,6 +62,11 @@ class TemplateStoreTests(unittest.TestCase):
         template["generationPrompt"] = "整体暖色纸感，商品居中。"
         validate_template(template)
 
+    def test_validation_allows_partial_bleed_when_center_is_inside(self):
+        template = json.loads(json.dumps(self.template))
+        template["layers"][0]["bbox"] = [-0.08, 0.1, 0.4, 0.2]
+        validate_template(template)
+
     def test_validation_rejects_bbox_out_of_canvas(self):
         template = json.loads(json.dumps(self.template))
         template["layers"][0]["bbox"] = [0.9, 0.9, 0.5, 0.5]

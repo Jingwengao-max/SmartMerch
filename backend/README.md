@@ -45,6 +45,7 @@ PRODUCT_CUTOUT_MODEL=isnet-general-use
 DECORATION_REMBG_MODEL=birefnet-general-lite
 PRODUCT_ALPHA_MATTING=off
 DECORATION_ALPHA_MATTING=auto
+DECORATION_GENERATION_WORKERS=5
 PRODUCT_VITMATTE=0
 DECORATION_VITMATTE=0
 ```
@@ -56,6 +57,8 @@ DECORATION_VITMATTE=0
 商品 alpha matting 默认关闭，只做一次模型推理和快速边缘羽化。当前
 Python 3.14 环境下 Numba JIT 不可用，二次 matting 会让上传等待超过一分钟。
 需要处理玻璃、发丝等极端边缘时再设为 `always`，或使用界面里的手动修整笔刷。
+已经带有可信半透明 alpha 的 PNG 会直接复用原透明度，不再执行 rembg，避免
+玻璃类商品被二次抠图切掉内部区域并显著缩短等待时间。
 对透明玻璃、发丝等极端边缘可进一步将 `PRODUCT_VITMATTE` 或
 `DECORATION_VITMATTE` 设为 `1`，但模型首次下载和单次推理都会明显更慢。
 
@@ -76,10 +79,16 @@ py scripts/benchmark_cutout_models.py --input D:\cutout-samples --output D:\cuto
 当前覆盖食品、饮品、购物、数码、家居、自然和节庆，并区分物品与装饰。
 素材来源和许可证见 `decorations/README.md`。
 
-每个装饰框都是强制交付项，不允许空输出。系统直接根据原海报提示词、当前商品文案、
+系统直接根据原海报提示词、当前商品文案、
 模板配色、装饰位置/主次和 JSON 框像素尺寸生成素材；本地检索不参与自动生成。
-生成接口未配置或输出验收失败时，自动生成与模板配色一致的程序化装饰。
+生成接口未配置、生成失败或输出验收失败时，该装饰槽位直接留空，不插入程序化占位图。
+规划阶段禁止任意两个可见主体重合超过较小物体的 50%；规划格式或 id 不完整时
+最多重新规划两次。语言模型复核可通过 `DECORATION_PLAN_REVIEW=1` 开启，默认关闭。
+规划会优先生成多样化的装饰题材，并结合商品语义、槽位空间、信息主次和相邻元素
+搭配关系选择具体物体。
 生成图按槽位宽高比 `contain`，不会拉伸变形。
+动态模板生成使用异步任务和逐项进度；装饰槽默认并行生成 5 个，可通过
+`DECORATION_GENERATION_WORKERS` 调整，建议不要超过图片接口允许的并发数。
 百炼 Qwen Image 可设置 `AI_IMAGE_API_FORMAT=dashscope`；其他兼容
 `/images/generations` 的服务使用 `openai`。
 
@@ -116,7 +125,12 @@ py -m uvicorn api:app --host 127.0.0.1 --port 8000
 $env:AI_API_URL="https://你的WorkspaceId.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions"
 $env:AI_API_KEY="你的百炼API Key"
 $env:AI_MODEL="qwen3-vl-plus"
+$env:AI_TEXT_MODEL="deepseek-v4.1-flash-1017"
 ```
+
+`AI_TEXT_MODEL` 专门负责装饰规划，默认使用
+`deepseek-v4.1-flash-1017`；商品图解析、文案视觉识别和装饰语义验收仍使用
+`AI_MODEL=qwen3-vl-plus`。
 
 也可以换成任何支持 `chat/completions`、Base64图片和JSON输出的视觉模型。
 

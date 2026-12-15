@@ -1,11 +1,31 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { replaceAssetUrls } from '@/services/worksApi'
-import { assetUrl, renderPoster, type PosterDocument, type PosterElement } from '@/services/posterApi'
+import {
+  assetUrl,
+  renderEditorBackground,
+  renderPoster,
+  uploadEditorAsset,
+  type PosterDocument,
+  type PosterElement,
+} from '@/services/posterApi'
 import { FONT_GROUPS, fontStack, resolveFontId } from '@/data/fonts'
+import {
+  POSTER_ROLE_OPTIONS,
+  normalizePosterRole,
+  posterRoleLabel,
+} from '@/data/posterRoles'
 import { useWorks } from '@/composables/useWorks'
-import { fitTextElementToBox, normalizeTextElements } from '@/utils/textBox'
+import {
+  fitTextElementToBox,
+  normalizeTextElements,
+  reflowTextElementToBox,
+  textEditValue,
+} from '@/utils/textBox'
+import { copyLayer, pasteLayer } from '@/utils/layerClipboard'
+import { resizeRotatedBox, type ResizeDirection } from '@/utils/layerGeometry'
 import ImageCropDialog from './ImageCropDialog.vue'
+import { BACKGROUND_TEXTURES } from '@/utils/backgroundTexture'
 
 const props = defineProps<{ document: PosterDocument }>()
 const emit = defineEmits<{ 'update:document': [value: PosterDocument] }>()
@@ -14,7 +34,7 @@ const { state: worksState, isDirty, requestSave } = useWorks()
 
 type Guide = { axis: 'x' | 'y'; position: number }
 type GeometryField = { key: 'x' | 'y' | 'width' | 'height'; label: string }
-type ResizeDirection = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
+type CanvasTexture = NonNullable<PosterDocument['canvas']['backgroundTexture']>
 
 const SNAP_THRESHOLD = 8
 const MIN_ELEMENT_SIZE = 30
@@ -71,11 +91,24 @@ const cropOpen = ref(false)
 const draggingLayerId = ref<string | null>(null)
 const dragOverLayerId = ref<string | null>(null)
 const exporting = ref(false)
+const textureBusy = ref(false)
 const error = ref('')
 const canvasRef = ref<HTMLElement | null>(null)
 const scale = computed(() => Math.min(0.4, 540 / working.value.canvas.height))
 const selected = computed(() => working.value.elements.find((item) => item.id === selectedId.value) ?? null)
 const selectedFontId = computed(() => resolveFontId(selected.value?.fontFamily))
+const canvasBackgroundColor = computed(() => (
+  working.value.canvas.backgroundColor || '#ffffff'
+))
+const canvasBackgroundTexture = computed(() => (
+  working.value.canvas.backgroundTexture || 'none'
+))
+const canvasTextureIntensity = computed(() => Number(
+  working.value.canvas.backgroundTextureIntensity ?? 0.12,
+))
+const canvasTextureScale = computed(() => Number(
+  working.value.canvas.backgroundTextureScale ?? 1,
+))
 const orderedLayers = computed(() => [...working.value.elements].sort((a, b) => b.zIndex - a.zIndex))
 const overlappingLayers = computed(() => {
   if (!selected.value) return []
@@ -112,6 +145,18 @@ function checkpoint() {
   if (history.value.length > 40) history.value.shift()
   future.value = []
 }
+let liveEditKey = ''
+let liveEditAt = 0
+function checkpointLive(key: string) {
+  const now = Date.now()
+  if (liveEditKey !== key || now - liveEditAt > 700) checkpoint()
+  liveEditKey = key
+  liveEditAt = now
+}
+function finishLiveEdit() {
+  liveEditKey = ''
+  liveEditAt = 0
+}
 function undo() {
   const previous = history.value.pop()
   if (!previous) return
@@ -136,7 +181,15 @@ function layerLabel(element: PosterElement) {
   const suffixMatch = role.match(/^(.*)-(shadow|emboss)$/)
   const baseRole = suffixMatch?.[1] ?? role
   const suffix = suffixMatch?.[2] === 'shadow' ? '阴影' : suffixMatch?.[2] === 'emboss' ? '投影' : ''
-  const base = ROLE_LABELS[baseRole] || (element.type === 'text' ? '文字' : element.type === 'image' ? '图片' : '形状')
+  const roleLabel = posterRoleLabel(baseRole)
+  const base = ROLE_LABELS[baseRole]
+    || (roleLabel !== baseRole
+      ? roleLabel
+      : element.type === 'text'
+        ? '文字'
+        : element.type === 'image'
+          ? '图片'
+          : '形状')
   const content = element.type === 'text' ? String(element.content || '').replace(/\s+/g, ' ').trim() : ''
   const detail = content ? ` · ${content.length > 12 ? `${content.slice(0, 12)}…` : content}` : ''
   return `${base}${suffix}${detail}`
@@ -290,14 +343,20 @@ function startDrag(event: PointerEvent, element: PosterElement) {
     const snappedY = snapCoordinate(
       rawY, element.height, snapTargets('y', element.id),
     )
-    const x = Math.round(Math.max(0, Math.min(
-      working.value.canvas.width - element.width,
+    const x = Math.round(Math.max(
+      -element.width / 2,
+      Math.min(
+      working.value.canvas.width - element.width / 2,
       snappedX.value,
-    )))
-    const y = Math.round(Math.max(0, Math.min(
-      working.value.canvas.height - element.height,
+      ),
+    ))
+    const y = Math.round(Math.max(
+      -element.height / 2,
+      Math.min(
+      working.value.canvas.height - element.height / 2,
       snappedY.value,
-    )))
+      ),
+    ))
     if (!changed && (x !== originX || y !== originY)) {
       checkpoint()
       changed = true
@@ -342,43 +401,29 @@ function startResize(
     const deltaY = (next.clientY - startY) / scale.value
     const localX = deltaX * cosine + deltaY * sine
     const localY = -deltaX * sine + deltaY * cosine
-    const movesWest = direction.includes('w')
-    const movesEast = direction.includes('e')
-    const movesNorth = direction.includes('n')
-    const movesSouth = direction.includes('s')
-    const leftDelta = movesWest ? localX : 0
-    const rightDelta = movesEast ? localX : 0
-    const topDelta = movesNorth ? localY : 0
-    const bottomDelta = movesSouth ? localY : 0
-    const width = Math.round(Math.max(
-      MIN_ELEMENT_SIZE,
-      Math.min(
-        working.value.canvas.width,
-        originWidth + rightDelta - leftDelta,
-      ),
-    ))
-    const height = Math.round(Math.max(
-      MIN_ELEMENT_SIZE,
-      Math.min(
-        working.value.canvas.height,
-        originHeight + bottomDelta - topDelta,
-      ),
-    ))
-    const centerLocalX = (leftDelta + rightDelta) / 2
-    const centerLocalY = (topDelta + bottomDelta) / 2
-    const centerDeltaX = centerLocalX * cosine - centerLocalY * sine
-    const centerDeltaY = centerLocalX * sine + centerLocalY * cosine
-    const centerX = originX + originWidth / 2 + centerDeltaX
-    const centerY = originY + originHeight / 2 + centerDeltaY
-    const x = Math.round(Math.max(
-      0,
-      Math.min(working.value.canvas.width - width, centerX - width / 2),
-    ))
-    const y = Math.round(Math.max(
-      0,
-      Math.min(working.value.canvas.height - height, centerY - height / 2),
-    ))
-    if (!changed && (width !== originWidth || height !== originHeight)) {
+    const [rawX, rawY, rawWidth, rawHeight] = resizeRotatedBox({
+      box: [originX, originY, originWidth, originHeight],
+      direction,
+      localDeltaX: localX,
+      localDeltaY: localY,
+      rotation: Number(element.rotation || 0),
+      minWidth: MIN_ELEMENT_SIZE,
+      minHeight: MIN_ELEMENT_SIZE,
+      centerBounds: {
+        width: working.value.canvas.width,
+        height: working.value.canvas.height,
+      },
+    })
+    const x = Math.round(rawX)
+    const y = Math.round(rawY)
+    const width = Math.round(rawWidth)
+    const height = Math.round(rawHeight)
+    if (!changed && (
+      x !== originX
+      || y !== originY
+      || width !== originWidth
+      || height !== originHeight
+    )) {
       checkpoint()
       changed = true
     }
@@ -387,7 +432,7 @@ function startResize(
     element.y = y
     element.width = width
     element.height = height
-    if (element.type === 'text') fitTextElementToBox(element)
+    if (element.type === 'text') reflowTextElementToBox(element)
     guides.value = []
   }
   const end = () => {
@@ -450,17 +495,32 @@ function normalizeRotation(value: number) {
 
 function editField(key: keyof PosterElement, value: string) {
   if (!selected.value) return
-  const numeric = ['x', 'y', 'width', 'height', 'fontSize', 'rotation'].includes(key)
-  const parsedValue = numeric ? Number(value) : value
-  const nextValue = key === 'rotation' && Number.isFinite(parsedValue)
-    ? normalizeRotation(Number(parsedValue))
-    : parsedValue
+  const numeric = [
+    'x', 'y', 'width', 'height', 'fontSize', 'fontWeight', 'rotation',
+    'zIndex', 'opacity', 'radius', 'blur', 'lineHeight', 'letterSpacing',
+  ].includes(key)
+  const boolean = ['flipX', 'flipY'].includes(key)
+  let nextValue: string | number | boolean = numeric
+    ? Number(value)
+    : boolean
+      ? value === 'true'
+      : value
+  if (key === 'rotation' && typeof nextValue === 'number' && Number.isFinite(nextValue)) {
+    nextValue = normalizeRotation(nextValue)
+  }
   if ((selected.value as Record<string, unknown>)[key] === nextValue) return
   if (
     numeric
-    && (!Number.isFinite(nextValue) || (key !== 'rotation' && Number(nextValue) < 0))
+    && (
+      !Number.isFinite(Number(nextValue))
+      || (['width', 'height', 'fontSize', 'zIndex', 'radius', 'blur', 'lineHeight', 'letterSpacing'].includes(key)
+        && Number(nextValue) < 0)
+    )
   ) return
-  checkpoint()
+  if (key === 'opacity') {
+    nextValue = Math.max(0, Math.min(1, Number(nextValue)))
+  }
+  checkpointLive(`${selected.value.id}:${String(key)}`)
   if (key === 'fontFamily') {
     if (isTitleElement(selected.value)) {
       ;(selected.value as Record<string, unknown>).fontFamily = nextValue
@@ -472,27 +532,283 @@ function editField(key: keyof PosterElement, value: string) {
         element.fontSelection = 'manual'
       }
     }
+  } else if (key === 'content') {
+    selected.value.sourceContent = String(nextValue)
+    selected.value.autoReflow = !isTitleElement(selected.value)
+    selected.value.content = String(nextValue)
   } else {
     ;(selected.value as Record<string, unknown>)[key] = nextValue
+  }
+  if (key === 'fontSize' && typeof nextValue === 'number') {
+    selected.value.preferredFontSize = nextValue
+  } else if (key === 'lineHeight' && typeof nextValue === 'number') {
+    selected.value.preferredLineHeight = nextValue
+  } else if (key === 'letterSpacing' && typeof nextValue === 'number') {
+    selected.value.preferredLetterSpacing = nextValue
   }
   if (selected.value.type === 'text') {
     if (key === 'fontFamily' && !isTitleElement(selected.value)) {
       for (const element of working.value.elements) {
         if (element.type === 'text' && !isTitleElement(element)) {
-          fitTextElementToBox(element)
+          reflowTextElementToBox(element)
         }
       }
+    } else if (
+      ['content', 'width', 'height', 'fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'writingMode']
+        .includes(String(key))
+    ) {
+      reflowTextElementToBox(selected.value)
     } else {
       fitTextElementToBox(selected.value)
     }
   }
   publish()
 }
+
+let textureTimer: number | null = null
+let textureRequest = 0
+let textureBurstStarted = false
+let backgroundColorTimer: number | null = null
+let backgroundColorBurstStarted = false
+
+function textureSignature() {
+  return [
+    working.value.canvas.width,
+    working.value.canvas.height,
+    working.value.canvas.backgroundColor,
+    working.value.canvas.backgroundTexture,
+    working.value.canvas.backgroundTextureIntensity,
+    working.value.canvas.backgroundTextureScale,
+  ].join('|')
+}
+
+async function regenerateCanvasBackground() {
+  const request = ++textureRequest
+  const texture = canvasBackgroundTexture.value
+  const signature = textureSignature()
+  if (texture === 'none') {
+    delete working.value.canvas.backgroundImage
+    textureBusy.value = false
+    publish()
+    return
+  }
+  textureBusy.value = true
+  error.value = ''
+  try {
+    const result = await renderEditorBackground({
+      width: working.value.canvas.width,
+      height: working.value.canvas.height,
+      color: canvasBackgroundColor.value,
+      texture,
+      intensity: canvasTextureIntensity.value,
+      scale: canvasTextureScale.value,
+      token: working.value.id,
+    })
+    if (request !== textureRequest || signature !== textureSignature()) return
+    working.value.canvas.backgroundImage = result.url
+    publish()
+  } catch (reason) {
+    if (request === textureRequest) {
+      error.value = reason instanceof Error ? reason.message : '背景纹理更新失败'
+    }
+  } finally {
+    if (request === textureRequest) textureBusy.value = false
+  }
+}
+
+function editCanvasBackgroundColor(value: string) {
+  if (working.value.canvas.backgroundColor === value) return
+  if (!backgroundColorBurstStarted) {
+    checkpoint()
+    backgroundColorBurstStarted = true
+  }
+  working.value.canvas.backgroundColor = value
+  publish()
+  if (backgroundColorTimer !== null) window.clearTimeout(backgroundColorTimer)
+  backgroundColorTimer = window.setTimeout(() => {
+    backgroundColorTimer = null
+    backgroundColorBurstStarted = false
+    void regenerateCanvasBackground()
+  }, 220)
+}
+
+function finishCanvasBackgroundColor() {
+  if (backgroundColorTimer !== null) {
+    window.clearTimeout(backgroundColorTimer)
+    backgroundColorTimer = null
+  }
+  backgroundColorBurstStarted = false
+  void regenerateCanvasBackground()
+}
+
+function setCanvasBackgroundTexture(texture: CanvasTexture) {
+  if (canvasBackgroundTexture.value === texture) return
+  checkpoint()
+  if (textureTimer !== null) {
+    window.clearTimeout(textureTimer)
+    textureTimer = null
+  }
+  textureBurstStarted = false
+  working.value.canvas.backgroundTexture = texture
+  publish()
+  void regenerateCanvasBackground()
+}
+
+function updateCanvasTextureSetting(
+  key: 'backgroundTextureIntensity' | 'backgroundTextureScale',
+  value: string,
+) {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return
+  if (!textureBurstStarted) {
+    checkpoint()
+    textureBurstStarted = true
+  }
+  working.value.canvas[key] = key === 'backgroundTextureIntensity'
+    ? Math.max(0, Math.min(0.45, parsed))
+    : Math.max(0.5, Math.min(4, parsed))
+  publish()
+  if (textureTimer !== null) window.clearTimeout(textureTimer)
+  textureTimer = window.setTimeout(() => {
+    textureTimer = null
+    textureBurstStarted = false
+    void regenerateCanvasBackground()
+  }, 220)
+}
+
+function finishCanvasTextureSetting() {
+  if (textureTimer !== null) {
+    window.clearTimeout(textureTimer)
+    textureTimer = null
+  }
+  textureBurstStarted = false
+  void regenerateCanvasBackground()
+}
+
+async function uploadCanvasBackground(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    const asset = await uploadEditorAsset(file)
+    checkpoint()
+    working.value.canvas.backgroundImage = asset.url
+    working.value.canvas.backgroundTexture = 'none'
+    publish()
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '背景上传失败'
+  }
+}
+
+function clearCanvasBackgroundImage() {
+  if (!working.value.canvas.backgroundImage) return
+  checkpoint()
+  delete working.value.canvas.backgroundImage
+  publish()
+}
+
+function addElement(type: 'text' | 'shape') {
+  const highestZ = Math.max(
+    0,
+    ...working.value.elements.map((element) => Number(element.zIndex || 0)),
+  )
+  const id = `element-${type}-${Date.now()}`
+  const element: PosterElement = type === 'text'
+    ? {
+        id,
+        type: 'text',
+        role: 'subtitle',
+        content: '新文字',
+        sourceContent: '新文字',
+        autoReflow: true,
+        x: Math.round(working.value.canvas.width * 0.25),
+        y: Math.round(working.value.canvas.height * 0.25),
+        width: Math.round(working.value.canvas.width * 0.4),
+        height: Math.round(working.value.canvas.height * 0.08),
+        rotation: 0,
+        zIndex: highestZ + 1,
+        opacity: 1,
+        fontSize: 48,
+        preferredFontSize: 48,
+        fontWeight: 400,
+        fontFamily: 'sans',
+        color: '#222222',
+        textAlign: 'center',
+        writingMode: 'horizontal',
+      }
+    : {
+        id,
+        type: 'shape',
+        role: 'colorBlock',
+        shape: 'rect',
+        fill: '#c9b8a4',
+        x: Math.round(working.value.canvas.width * 0.25),
+        y: Math.round(working.value.canvas.height * 0.25),
+        width: Math.round(working.value.canvas.width * 0.3),
+        height: Math.round(working.value.canvas.height * 0.16),
+        rotation: 0,
+        zIndex: highestZ + 1,
+        opacity: 0.8,
+      }
+  checkpoint()
+  working.value.elements.push(element)
+  selectedId.value = id
+  publish()
+}
+
+async function addImageElement(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  error.value = ''
+  try {
+    const asset = await uploadEditorAsset(file)
+    const maxWidth = working.value.canvas.width * 0.32
+    const maxHeight = working.value.canvas.height * 0.32
+    const fit = Math.min(
+      maxWidth / Math.max(1, asset.width),
+      maxHeight / Math.max(1, asset.height),
+    )
+    const width = Math.max(20, Math.round(asset.width * fit))
+    const height = Math.max(20, Math.round(asset.height * fit))
+    const highestZ = Math.max(
+      0,
+      ...working.value.elements.map((element) => Number(element.zIndex || 0)),
+    )
+    const element: PosterElement = {
+      id: `element-image-${Date.now()}`,
+      type: 'image',
+      role: 'decoration',
+      src: asset.url,
+      x: Math.round((working.value.canvas.width - width) / 2),
+      y: Math.round((working.value.canvas.height - height) / 2),
+      width,
+      height,
+      rotation: 0,
+      zIndex: highestZ + 1,
+      opacity: 1,
+    }
+    checkpoint()
+    working.value.elements.push(element)
+    selectedId.value = element.id
+    publish()
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '图片上传失败'
+  }
+}
+
 function removeLayer(id: string) {
   if (!working.value.elements.some((item) => item.id === id)) return
+  const target = working.value.elements.find((item) => item.id === id)
+  if (!target || !window.confirm(`确定删除「${layerLabel(target)}」图层吗？`)) return
   checkpoint()
   working.value.elements = working.value.elements.filter((item) => item.id !== id)
-  if (selectedId.value === id) selectedId.value = null
+  if (selectedId.value === id) {
+    selectedId.value = [...working.value.elements]
+      .sort((a, b) => b.zIndex - a.zIndex)[0]?.id ?? null
+  }
   publish()
 }
 
@@ -569,6 +885,21 @@ function dropLayer(event: DragEvent, targetId: string) {
   publish()
 }
 
+function moveLayer(id: string, offset: -1 | 1) {
+  const layers = [...orderedLayers.value]
+  const sourceIndex = layers.findIndex((item) => item.id === id)
+  const targetIndex = sourceIndex + offset
+  if (sourceIndex < 0 || targetIndex < 0 || targetIndex >= layers.length) return
+  checkpoint()
+  const [moved] = layers.splice(sourceIndex, 1)
+  layers.splice(targetIndex, 0, moved)
+  layers.forEach((item, index) => {
+    item.zIndex = layers.length - index
+  })
+  selectedId.value = id
+  publish()
+}
+
 function finishLayerDrag() {
   draggingLayerId.value = null
   dragOverLayerId.value = null
@@ -583,11 +914,28 @@ function onKeydown(event: KeyboardEvent) {
     return
   }
   if (!(event.ctrlKey || event.metaKey)) return
-  if (event.key.toLowerCase() === 'z') {
+  const key = event.key.toLowerCase()
+  if (key === 'c') {
+    if (!selected.value) return
+    event.preventDefault()
+    copyLayer(selected.value)
+    return
+  }
+  if (key === 'v') {
+    const pasted = pasteLayer<PosterElement>('element')
+    if (!pasted) return
+    event.preventDefault()
+    checkpoint()
+    working.value.elements.push(pasted)
+    selectedId.value = pasted.id
+    publish()
+    return
+  }
+  if (key === 'z') {
     event.preventDefault()
     if (event.shiftKey) redo()
     else undo()
-  } else if (event.key.toLowerCase() === 'y') {
+  } else if (key === 'y') {
     event.preventDefault()
     redo()
   }
@@ -624,14 +972,19 @@ onMounted(() => {
     publish()
   })
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  if (textureTimer !== null) window.clearTimeout(textureTimer)
+  if (backgroundColorTimer !== null) window.clearTimeout(backgroundColorTimer)
+  textureRequest += 1
+})
 </script>
 
 <template>
   <div class="grid w-full gap-5 xl:grid-cols-[minmax(0,1fr)_280px]">
     <div class="min-w-0">
       <div class="mb-3 flex items-center justify-between">
-        <p class="font-mono text-[10px] tracking-[0.16em] text-ink-faint">图层编辑器</p>
+        <p class="font-mono text-[10px] tracking-[0.16em] text-ink-faint">图层编辑器 · Ctrl+C / Ctrl+V 复制图层</p>
         <div class="flex gap-2">
           <button class="btn-rect px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-35" :disabled="!history.length" title="撤销（Ctrl+Z）" @click="undo">撤销</button>
           <button class="btn-rect px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-35" :disabled="!future.length" title="重做（Ctrl+Shift+Z）" @click="redo">重做</button>
@@ -753,7 +1106,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                   ? (line.length > 1 ? 'flex justify-between' : 'flex justify-center')
                   : ''"
                 :style="{
-                  textAlign: element.textAlign || 'left',
+                  textAlign: element.lineAlignments?.[index] === 'justify'
+                    ? 'left'
+                    : element.lineAlignments?.[index] || element.textAlign || 'left',
                   letterSpacing: isJustifiedLine(element, index)
                     ? undefined
                     : `${(element.lineSpacings?.[index] ?? element.letterSpacing ?? 0) * scale}px`,
@@ -810,6 +1165,73 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     </div>
 
     <aside class="border border-warm-300 bg-paper p-4">
+      <div class="mb-4 rounded border border-warm-300 p-3">
+        <p class="font-display text-sm">作品背景</p>
+        <div class="mt-2 flex items-center gap-2">
+          <input
+            class="h-8 w-12 cursor-pointer"
+            type="color"
+            :value="canvasBackgroundColor"
+            @input="editCanvasBackgroundColor(($event.target as HTMLInputElement).value)"
+            @change="finishCanvasBackgroundColor"
+          />
+          <span class="font-mono text-xs text-ink-soft">{{ canvasBackgroundColor }}</span>
+        </div>
+        <div class="mt-3 grid grid-cols-3 gap-1.5">
+          <button
+            v-for="texture in BACKGROUND_TEXTURES"
+            :key="texture.id"
+            type="button"
+            class="border px-1.5 py-2 text-[9px]"
+            :class="canvasBackgroundTexture === texture.id ? 'border-ink bg-warm-100' : 'border-warm-300'"
+            :title="texture.description"
+            @click="setCanvasBackgroundTexture(texture.id as CanvasTexture)"
+          >{{ texture.label }}</button>
+        </div>
+        <label class="mt-3 block text-[10px] text-ink-soft">
+          纹理强度 {{ Math.round(canvasTextureIntensity * 100) }}%
+          <input
+            class="mt-1 w-full"
+            type="range"
+            min="0"
+            max="0.45"
+            step="0.01"
+            :value="canvasTextureIntensity"
+            @input="updateCanvasTextureSetting('backgroundTextureIntensity', ($event.target as HTMLInputElement).value)"
+            @change="finishCanvasTextureSetting"
+          />
+        </label>
+        <label class="mt-2 block text-[10px] text-ink-soft">
+          纹理尺度 {{ canvasTextureScale.toFixed(1) }}×
+          <input
+            class="mt-1 w-full"
+            type="range"
+            min="0.5"
+            max="4"
+            step="0.1"
+            :value="canvasTextureScale"
+            @input="updateCanvasTextureSetting('backgroundTextureScale', ($event.target as HTMLInputElement).value)"
+            @change="finishCanvasTextureSetting"
+          />
+        </label>
+        <p v-if="textureBusy" class="mt-2 flex items-center gap-1.5 text-[10px] text-sage">
+          <span class="dot-pulse"></span> 正在更新背景纹理…
+        </p>
+        <div class="mt-2 flex gap-2">
+          <label class="btn-rect cursor-pointer px-2 py-1 text-[10px]">
+            上传背景
+            <input class="hidden" type="file" accept="image/png,image/jpeg,image/webp" @change="uploadCanvasBackground" />
+          </label>
+          <button
+            v-if="working.canvas.backgroundImage"
+            class="px-2 py-1 text-[10px] text-ink-faint hover:text-ink"
+            @click="clearCanvasBackgroundImage"
+          >恢复纯色</button>
+        </div>
+        <p v-if="canvasBackgroundTexture !== 'none'" class="mt-2 text-[10px] leading-relaxed text-ink-faint">
+          纹理只重算背景，不会重新抠图或重排文字。
+        </p>
+      </div>
       <template v-if="selected">
         <div class="mb-4 flex items-center justify-between">
           <div>
@@ -851,12 +1273,88 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             </button>
           </div>
         </div>
+        <div class="mb-3 grid grid-cols-2 gap-2">
+          <label class="text-xs text-ink-soft">
+            元素类型
+            <select class="field-input mt-1" :value="selected.type" @change="editField('type', ($event.target as HTMLSelectElement).value)">
+              <option value="text">文字</option>
+              <option value="image">图片</option>
+              <option value="shape">形状</option>
+            </select>
+          </label>
+          <label class="text-xs text-ink-soft">
+            语义角色
+            <select class="field-input mt-1" :value="normalizePosterRole(selected.role)" @change="editField('role', ($event.target as HTMLSelectElement).value)">
+              <option v-for="role in POSTER_ROLE_OPTIONS" :key="role.value" :value="role.value">
+                {{ role.label }}
+              </option>
+            </select>
+          </label>
+          <label class="text-xs text-ink-soft">
+            层级 zIndex
+            <input class="field-input mt-1" type="number" :value="selected.zIndex" @change="editField('zIndex', ($event.target as HTMLInputElement).value)" />
+          </label>
+          <label class="text-xs text-ink-soft">
+            透明度
+            <input class="field-input mt-1" type="number" min="0" max="1" step="0.05" :value="selected.opacity ?? 1" @change="editField('opacity', ($event.target as HTMLInputElement).value)" />
+          </label>
+        </div>
+        <label class="mb-3 block text-xs text-ink-soft">
+          透明度 {{ Math.round((selected.opacity ?? 1) * 100) }}%
+          <input
+            class="mt-2 w-full"
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            :value="selected.opacity ?? 1"
+            @input="editField('opacity', ($event.target as HTMLInputElement).value)"
+          />
+        </label>
         <label v-if="selected.type === 'text'" class="mb-3 block text-xs text-ink-soft">
-          文字<input class="field-input mt-1" :value="selected.content" @change="editField('content', ($event.target as HTMLInputElement).value)" />
+          文字
+          <textarea
+            class="field-textarea mt-1 min-h-20"
+            :value="textEditValue(selected)"
+            @input="editField('content', ($event.target as HTMLTextAreaElement).value)"
+            @blur="finishLiveEdit"
+          ></textarea>
         </label>
         <label v-if="selected.type === 'text'" class="mb-3 block text-xs text-ink-soft">
           字号<input class="field-input mt-1" type="number" :value="selected.fontSize" @change="editField('fontSize', ($event.target as HTMLInputElement).value)" />
         </label>
+        <div v-if="selected.type === 'text'" class="mb-3 grid grid-cols-2 gap-2">
+          <label class="text-xs text-ink-soft">
+            字重
+            <select class="field-input mt-1" :value="selected.fontWeight || 400" @change="editField('fontWeight', ($event.target as HTMLSelectElement).value)">
+              <option v-for="weight in [300, 400, 500, 600, 700, 800, 900]" :key="weight" :value="weight">{{ weight }}</option>
+            </select>
+          </label>
+          <label class="text-xs text-ink-soft">
+            对齐
+            <select class="field-input mt-1" :value="selected.textAlign || 'left'" @change="editField('textAlign', ($event.target as HTMLSelectElement).value)">
+              <option value="left">左</option>
+              <option value="center">中</option>
+              <option value="right">右</option>
+            </select>
+          </label>
+          <label class="text-xs text-ink-soft">
+            行高
+            <input class="field-input mt-1" type="number" min="0" :value="selected.lineHeight || selected.fontSize || 40" @change="editField('lineHeight', ($event.target as HTMLInputElement).value)" />
+          </label>
+          <label class="text-xs text-ink-soft">
+            字间距
+            <input class="field-input mt-1" type="number" step="0.5" :value="selected.letterSpacing || 0" @change="editField('letterSpacing', ($event.target as HTMLInputElement).value)" />
+          </label>
+          <label class="text-xs text-ink-soft">
+            垂直对齐
+            <select class="field-input mt-1" :value="selected.verticalAlign || 'top'" @change="editField('verticalAlign', ($event.target as HTMLSelectElement).value)">
+              <option value="top">顶部</option>
+              <option value="middle">居中</option>
+              <option value="bottom">底部</option>
+            </select>
+          </label>
+        </div>
         <label v-if="selected.type === 'text'" class="mb-3 block text-xs text-ink-soft">
           字体
           <select
@@ -872,7 +1370,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           </select>
         </label>
         <label v-if="selected.type === 'text'" class="mb-3 block text-xs text-ink-soft">
-          颜色<input class="mt-1 h-9 w-full" type="color" :value="selected.color?.slice(0, 7) || '#222222'" @change="editField('color', ($event.target as HTMLInputElement).value)" />
+          颜色<input
+            class="mt-1 h-9 w-full"
+            type="color"
+            :value="selected.color?.slice(0, 7) || '#222222'"
+            @input="editField('color', ($event.target as HTMLInputElement).value)"
+            @change="finishLiveEdit"
+          />
         </label>
         <label v-if="selected.type === 'text'" class="mb-3 block text-xs text-ink-soft">
           文字方向
@@ -890,6 +1394,40 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             class="px-2 py-1 text-xs text-ink-faint hover:text-ink"
             @click="restoreFullImage"
           >恢复完整图片</button>
+        </div>
+        <div v-if="selected.type === 'image'" class="mb-3 grid grid-cols-3 gap-2">
+          <label class="text-xs text-ink-soft">
+            模糊
+            <input class="field-input mt-1" type="number" min="0" :value="selected.blur || 0" @change="editField('blur', ($event.target as HTMLInputElement).value)" />
+          </label>
+          <label class="flex items-center gap-2 pt-5 text-xs text-ink-soft">
+            <input type="checkbox" :checked="!!selected.flipX" @change="editField('flipX', String(($event.target as HTMLInputElement).checked))" />
+            水平翻转
+          </label>
+          <label class="flex items-center gap-2 pt-5 text-xs text-ink-soft">
+            <input type="checkbox" :checked="!!selected.flipY" @change="editField('flipY', String(($event.target as HTMLInputElement).checked))" />
+            垂直翻转
+          </label>
+        </div>
+        <label v-if="selected.type === 'shape'" class="mb-3 block text-xs text-ink-soft">
+          色块颜色
+          <input
+            class="mt-1 h-9 w-full"
+            type="color"
+            :value="selected.fill?.slice(0, 7) || '#ffffff'"
+            @input="editField('fill', ($event.target as HTMLInputElement).value)"
+            @change="finishLiveEdit"
+          />
+        </label>
+        <div v-if="selected.type === 'shape'" class="mb-3 grid grid-cols-2 gap-2">
+          <label class="text-xs text-ink-soft">
+            圆角
+            <input class="field-input mt-1" type="number" min="0" :value="selected.radius || 0" @change="editField('radius', ($event.target as HTMLInputElement).value)" />
+          </label>
+          <label class="text-xs text-ink-soft">
+            模糊
+            <input class="field-input mt-1" type="number" min="0" :value="selected.blur || 0" @change="editField('blur', ($event.target as HTMLInputElement).value)" />
+          </label>
         </div>
         <label class="mb-3 block text-xs text-ink-soft">
           旋转角度
@@ -916,9 +1454,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           </span>
         </button>
         <div v-if="layersOpen" class="mt-3 space-y-1">
+          <div class="mb-2 grid grid-cols-3 gap-2">
+            <button class="btn-rect justify-center px-2 py-1 text-[11px]" @click="addElement('text')">+ 文字</button>
+            <label class="btn-rect justify-center px-2 py-1 text-center text-[11px]">
+              + 图片
+              <input class="hidden" type="file" accept="image/png,image/jpeg,image/webp" @change="addImageElement" />
+            </label>
+            <button class="btn-rect justify-center px-2 py-1 text-[11px]" @click="addElement('shape')">+ 色块</button>
+          </div>
           <p class="pb-1 text-[10px] text-ink-faint">拖动调整顺序；点击右侧 × 删除，Ctrl+Z 可撤销</p>
           <div
-            v-for="element in orderedLayers"
+            v-for="(element, index) in orderedLayers"
             :key="element.id"
             draggable="true"
             class="group flex w-full cursor-grab items-center gap-2 border px-2 py-2 text-left text-xs active:cursor-grabbing"
@@ -940,6 +1486,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <span class="min-w-0 flex-1 truncate" :title="layerLabel(element)">{{ layerLabel(element) }}</span>
               <span class="shrink-0 text-[10px] text-ink-faint">{{ layerTypeLabel(element.type) }}</span>
             </button>
+            <button
+              type="button"
+              draggable="false"
+              class="h-6 w-6 border border-warm-300 text-[11px] disabled:opacity-25"
+              :disabled="index === 0"
+              title="上移一层"
+              @pointerdown.stop
+              @click.stop="moveLayer(element.id, -1)"
+            >↑</button>
+            <button
+              type="button"
+              draggable="false"
+              class="h-6 w-6 border border-warm-300 text-[11px] disabled:opacity-25"
+              :disabled="index === orderedLayers.length - 1"
+              title="下移一层"
+              @pointerdown.stop
+              @click.stop="moveLayer(element.id, 1)"
+            >↓</button>
             <button
               type="button"
               draggable="false"

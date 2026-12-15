@@ -56,6 +56,59 @@ class TitleFontSelectorTests(unittest.TestCase):
             title["referenceFontSize"],
         )
 
+    def test_horizontal_title_uses_fixed_rows_instead_of_single_character_column(self):
+        analysis = json.loads(
+            (ROOT / "training" / "template_analysis_sample.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        title_observation = next(
+            item for item in analysis["observations"]
+            if item.get("role") == "title"
+        )
+        title_observation["bbox"] = [0.1, 0.1, 0.4, 0.12]
+        title_observation["style"]["writingMode"] = "horizontal"
+        title_observation["style"]["writingModeSource"] = "vision"
+        template = compile_analysis(analysis)
+        document = instantiate_template(
+            template,
+            {
+                "title": "冰萃随行杯",
+                "feature": "卖点",
+                "footer": "底部",
+            },
+            product_url="/generated/product.png",
+            product_size=(400, 400),
+        )
+        title = next(item for item in document["elements"] if item["role"] == "title")
+        self.assertEqual(title["content"].splitlines(), ["冰萃随", "行杯"])
+        self.assertEqual(title["lineAlignments"], ["justify", "left"])
+        self.assertLess(title["fontSize"], title["referenceFontSize"])
+
+    def test_reference_font_group_is_used_consistently_in_title_ranking(self):
+        style = {}
+        title = "冰萃随行杯"
+        group, candidates, _ = choose_title_font_group(
+            style,
+            title,
+            "xiaowei",
+        )
+        scores = {
+            font_id: score_title_font(
+                font_id,
+                style,
+                title,
+                "xiaowei",
+            )
+            for font_id in candidates
+        }
+        self.assertEqual(group, "luxury")
+        self.assertTrue(all(item["group"] == group for item in scores.values()))
+        self.assertGreater(
+            scores["heart_serif"]["styleScore"],
+            scores["qingke"]["styleScore"],
+        )
+
     def test_manual_title_font_has_priority(self):
         analysis = json.loads(
             (ROOT / "training" / "template_analysis_sample.json").read_text(

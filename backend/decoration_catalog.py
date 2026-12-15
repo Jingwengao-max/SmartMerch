@@ -102,7 +102,7 @@ def append_decoration(document: dict[str, Any], slot: dict[str, Any],
     element = {
         "id": element_id,
         "type": "image",
-        "role": "decoration",
+        "role": str(slot.get("role", "decoration")),
         "slotId": slot.get("slotId", element_id),
         "src": asset["src"],
         "x": x,

@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _url() -> str:
@@ -27,6 +32,11 @@ def _model() -> str:
 
 def configured() -> bool:
     return bool(_url() and _key())
+
+
+def review_enabled() -> bool:
+    value = os.getenv("DECORATION_PLAN_REVIEW", "0").strip().lower()
+    return value in {"1", "true", "yes", "on"}
 
 
 def _endpoint() -> str:
@@ -52,9 +62,30 @@ SYSTEM_PROMPT = """你是电商海报装饰规划器。你会收到商品信息�
 6. 位置提示只用于确定槽位，不得把位置信息重复写进 item。
 7. 禁止猜测或还原参考海报中的品牌、商品、物体、文案和具体装饰。
    装饰题材只能根据当前商品信息和风格重新设计。
+8. 当类型为“几何图案”时，item 必须是单一、抽象、可独立绘制的几何图形，
+   不能是真实物品、文字、色卡或复杂场景。
+9. 任意两个规划物体在成品中的可见主体，重合面积不得超过较小物体的 50%。
+   如果两个槽位框本身重叠超过一半，必须让其中一个成为背景化、轮廓化或负空间
+   元素，并保证两者实际可见主体仍然不重叠过半。
+10. 各装饰题材应尽量多样，避免多个槽位反复使用同类物体或相似造型。
+    选择时要结合商品语义、槽位空间大小、信息主次和相邻元素搭配关系。
 
 只返回 JSON，不要 Markdown：
 {"scene":"整体氛围描述","decorations":[{"id":"decoration_1","style":"抽象视觉风格","item":"具体物体或图形"}]}"""
+
+
+REVIEW_PROMPT = """你是海报装饰规划审核员。对照原始要求检查规划是否合理，只返回 JSON。
+
+重点检查：
+1. 所有 id 是否完整且一一对应。
+2. item 是否与商品、风格、槽位功能和重要度合理相关。
+3. 是否会出现文字、Logo、人物、边框、多个主体或具体参考图复刻。
+4. 任意两个规划物体的可见主体是否可能重合超过较小物体的 50%。
+5. 槽位框重叠时，规划是否利用背景化、轮廓化或负空间避免主体冲突。
+6. 多个槽位是否题材过于重复，是否契合商品语义、槽位空间和相邻元素搭配。
+
+只返回：
+{"reasonable":true/false,"issues":["问题"],"feedback":"给规划器的简短修改指令"}"""
 
 
 def _fallback(style: list[str], decorations: list[dict[str, Any]],
@@ -68,6 +99,9 @@ def _fallback(style: list[str], decorations: list[dict[str, Any]],
                 "id": str(item.get("id", "")),
                 "style": style_text,
                 "item": (
+                    f"与{product_text}主题相关的单一抽象几何图形"
+                    if str(item.get("kind", "")).strip() == "几何图案"
+                    else
                     f"与{product_text}主题相关的单一装饰物，"
                     f"功能为{item.get('function') or '装饰'}"
                 ),
@@ -89,10 +123,11 @@ def _normalize(raw: dict[str, Any], expected: list[str]) -> dict[str, Any]:
             continue
         item_id = str(item.get("id", "")).strip()
         if item_id in expected:
+            item_text = str(item.get("item", "")).strip()
             by_id[item_id] = {
                 "id": item_id,
                 "style": str(item.get("style", "")).strip()[:160],
-                "item": str(item.get("item", "")).strip()[:300],
+                "item": item_text[:300],
             }
     result = []
     for item_id in expected:
@@ -111,7 +146,7 @@ def compose_decoration_prompts(
     metadata: dict[str, Any] | None = None,
     product_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Style/decorations + product title -> overall scene and per-slot prompts."""
+    """Plan decorations, review the result, and replan at most once."""
     expected = [str(item.get("id", "")) for item in decorations if item.get("id")]
     if not expected:
         return {"scene": "", "decorations": [], "source": "empty"}
@@ -119,7 +154,8 @@ def compose_decoration_prompts(
     lines = [
         f"- id={item.get('id')}，功能={item.get('function', '装饰')}，"
         f"类型={item.get('kind', '图形')}，重要度={item.get('importance', 'secondary')}，"
-        f"位置提示={item.get('description') or '未提供'}"
+        f"位置提示={item.get('description') or '未提供'}，"
+        f"槽位框={json.dumps(item.get('bbox'), ensure_ascii=False)}"
         for item in decorations
     ]
     user_text = (
@@ -127,10 +163,18 @@ def compose_decoration_prompts(
         f"商品标题：{product_title or '未提供'}\n"
         f"商品信息：{json.dumps(product_context or {}, ensure_ascii=False)}\n"
         "装饰列表：\n" + "\n".join(lines)
+        + "\n硬约束：任意两个规划物体的可见主体重合面积不得超过较小物体的 50%；"
+        "槽位框重叠超过一半时，必须通过背景化、轮廓化或负空间处理避免主体碰撞。"
+        "不同槽位应尽量题材多样，并综合考虑商品语义、空间大小、主次和搭配关系。"
     )
+    planning_attempts: list[dict[str, Any]] = []
 
-    def finish(result: dict[str, Any], raw_response: Any = None,
-               error: str = "") -> dict[str, Any]:
+    def finish(
+        result: dict[str, Any],
+        raw_response: Any = None,
+        error: str = "",
+        review: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if log_path:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             log_path.write_text(
@@ -148,6 +192,12 @@ def compose_decoration_prompts(
                         "systemPrompt": SYSTEM_PROMPT,
                         "userPrompt": user_text,
                     },
+                    "planning": {
+                        "attemptCount": len(planning_attempts),
+                        "maxAttempts": 2,
+                        "attempts": planning_attempts,
+                    },
+                    "review": review or {},
                     "rawResponse": raw_response,
                     "error": error,
                     "result": result,
@@ -164,64 +214,164 @@ def compose_decoration_prompts(
 
     import requests
 
-    payload = {
-        "model": _model(),
-        "temperature": 0.5,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_text},
-        ],
-    }
     headers = {"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"}
-    try:
-        response = requests.post(_endpoint(), headers=headers, json=payload, timeout=60)
-        if response.status_code == 400:
-            payload.pop("response_format", None)
-            response = requests.post(_endpoint(), headers=headers, json=payload, timeout=60)
-    except Exception as error:
+
+    def call_json(system_prompt: str, prompt: str, temperature: float) -> tuple[
+        dict[str, Any] | None,
+        str,
+        str,
+    ]:
+        payload = {
+            "model": _model(),
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        try:
+            response = requests.post(
+                _endpoint(),
+                headers=headers,
+                json=payload,
+                timeout=60,
+            )
+            if response.status_code == 400:
+                payload.pop("response_format", None)
+                response = requests.post(
+                    _endpoint(),
+                    headers=headers,
+                    json=payload,
+                    timeout=60,
+                )
+        except Exception as error:
+            return None, "", str(error)[:500]
+        if not response.ok:
+            return None, response.text[:5000], f"HTTP {response.status_code}"
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+        except Exception as error:
+            return None, response.text[:5000], f"invalid response body: {error}"
+        if isinstance(content, list):
+            content = "".join(
+                str(item.get("text", ""))
+                for item in content
+                if isinstance(item, dict)
+            )
+        start, end = content.find("{"), content.rfind("}")
+        if start < 0 or end < start:
+            return None, content[:5000], "model did not return JSON"
+        try:
+            parsed = json.loads(content[start:end + 1])
+        except json.JSONDecodeError as error:
+            return None, content[:5000], f"invalid JSON: {error}"
+        if not isinstance(parsed, dict):
+            return None, content[:5000], "model JSON must be an object"
+        return parsed, content[:5000], ""
+
+    def plan_once(
+        attempt: int,
+        feedback: str = "",
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str, str]:
+        prompt = user_text
+        if feedback:
+            prompt += f"\n上一版审核意见：{feedback}\n请据此重新规划。"
+        started_at = _utc_now()
+        started = time.perf_counter()
+        parsed, raw_content, error = call_json(
+            SYSTEM_PROMPT,
+            prompt,
+            0.5,
+        )
+        normalized = _normalize(parsed or {}, expected)
+        planning_attempts.append({
+            "attempt": attempt,
+            "startedAt": started_at,
+            "finishedAt": _utc_now(),
+            "durationMs": round((time.perf_counter() - started) * 1000, 1),
+            "prompt": prompt,
+            "rawResponse": parsed if parsed is not None else raw_content,
+            "result": normalized,
+            "error": error or (
+                "" if normalized else "missing or incomplete decoration ids"
+            ),
+        })
+        return normalized or None, parsed, raw_content, error
+
+    first_plan, first_raw, _, first_error = plan_once(1)
+    if not first_plan:
+        second_plan, _, second_raw, second_error = plan_once(
+            2,
+            "上一版规划不完整或未满足要求。请保证 id 完整，并让题材更贴合商品、"
+            "更有多样性，同时考虑槽位空间、信息主次和相邻元素搭配。",
+        )
+        if second_plan:
+            return finish(
+                second_plan,
+                raw_response=second_raw,
+            )
         return finish(
             _fallback(style, decorations, product_title),
-            error=str(error)[:500],
+            raw_response=first_raw,
+            error=second_error or first_error or "both planning attempts failed",
         )
-    if not response.ok:
+
+    if not review_enabled():
         return finish(
-            _fallback(style, decorations, product_title),
-            raw_response=response.text[:5000],
-            error=f"HTTP {response.status_code}",
+            first_plan,
+            raw_response=first_raw,
+            review={"enabled": False},
         )
-    try:
-        content = response.json()["choices"][0]["message"]["content"]
-    except Exception as error:
+
+    review_prompt = (
+        f"原始要求：\n{user_text}\n\n"
+        f"待审核规划：\n{json.dumps(first_plan, ensure_ascii=False, indent=2)}"
+    )
+    review_started_at = _utc_now()
+    review_started = time.perf_counter()
+    review_raw, review_content, review_error = call_json(
+        REVIEW_PROMPT,
+        review_prompt,
+        0.0,
+    )
+    reasonable = bool(review_raw and review_raw.get("reasonable", True))
+    issues = review_raw.get("issues", []) if isinstance(review_raw, dict) else []
+    feedback = str(review_raw.get("feedback", "")).strip() if isinstance(
+        review_raw, dict
+    ) else ""
+    review_record = {
+        "enabled": True,
+        "startedAt": review_started_at,
+        "finishedAt": _utc_now(),
+        "durationMs": round((time.perf_counter() - review_started) * 1000, 1),
+        "rawResponse": review_raw if review_raw is not None else review_content,
+        "reasonable": reasonable if review_raw is not None else True,
+        "issues": issues if isinstance(issues, list) else [],
+        "feedback": feedback,
+        "error": review_error,
+    }
+
+    if reasonable or review_raw is None:
         return finish(
-            _fallback(style, decorations, product_title),
-            raw_response=response.text[:5000],
-            error=f"invalid response body: {error}",
+            first_plan,
+            raw_response=first_raw,
+            review=review_record,
         )
-    if isinstance(content, list):
-        content = "".join(
-            str(item.get("text", "")) for item in content if isinstance(item, dict)
-        )
-    start, end = content.find("{"), content.rfind("}")
-    if start < 0 or end < start:
+
+    second_plan, second_raw, _, second_error = plan_once(
+        2,
+        feedback or "；".join(str(item) for item in issues),
+    )
+    if second_plan:
         return finish(
-            _fallback(style, decorations, product_title),
-            raw_response=content[:5000],
-            error="model did not return JSON",
+            second_plan,
+            raw_response=second_raw,
+            review=review_record,
         )
-    try:
-        parsed = json.loads(content[start:end + 1])
-    except json.JSONDecodeError as error:
-        return finish(
-            _fallback(style, decorations, product_title),
-            raw_response=content[:5000],
-            error=f"invalid JSON: {error}",
-        )
-    normalized = _normalize(parsed, expected)
-    if not normalized:
-        return finish(
-            _fallback(style, decorations, product_title),
-            raw_response=content[:5000],
-            error="model response missing required decoration ids",
-        )
-    return finish(normalized, raw_response=parsed)
+    return finish(
+        first_plan,
+        raw_response=first_raw,
+        error=second_error or "second planning attempt failed",
+        review=review_record,
+    )

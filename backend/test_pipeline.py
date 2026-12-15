@@ -176,6 +176,33 @@ class PosterPipelineTests(unittest.TestCase):
         self.assertEqual(len({item["fontFamily"] for item in body_texts}), 1)
         for item in body_texts:
             self.assertTrue(text_box_report(item)["fits"])
+
+    def test_wrapped_copy_keeps_raw_source_for_live_editor_reflow(self):
+        from learned_layout import create_document
+
+        source = "这是一段因为横向空间不足而被自动分成多行的商品介绍文案"
+        document = create_document(
+            job_id="reflow-source",
+            product_url="/product.png",
+            background_url="/background.jpg",
+            product_size=(500, 700),
+            mean_rgb=(200, 120, 140),
+            copy={
+                "name": "桌面式智能摄像设备",
+                "slogan": "清晰稳定",
+                "intro": source,
+                "sellingPoints": ["广角", "智能", "稳定"],
+            },
+            style="style2",
+        )
+        intro = next(item for item in document["elements"] if item["id"] == "intro")
+        self.assertEqual(intro["sourceContent"], source)
+        self.assertTrue(intro["autoReflow"])
+        self.assertEqual(intro["preferredFontSize"], intro["fontSize"])
+        self.assertEqual(
+            intro["preferredLineHeight"],
+            round(intro["fontSize"] * 1.18),
+        )
     @unittest.skip("Title tests live in test_title_layout.py")
     def test_style2_first_title_keeps_strict_row_major_flow(self):
         from learned_layout import create_document, load_models_for
@@ -324,6 +351,26 @@ class PosterPipelineTests(unittest.TestCase):
             poster = render(product, max(options, key=lambda item: item["score"]), "粉色随行杯", "把喜欢的颜色带进每一天", "产品展示")
             self.assertEqual(poster.size, (1080, 1440))
 
+    def test_semi_transparent_cutout_skips_rembg_but_solidifies_interior(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "glass-product.png"
+            output = Path(temporary) / "cutout.png"
+            image = Image.new("RGBA", (300, 400), (0, 0, 0, 0))
+            ImageDraw.Draw(image).ellipse(
+                (45, 35, 254, 364),
+                fill=(120, 190, 220, 150),
+            )
+            image.save(source)
+            self.assertFalse(_needs_background_removal(image))
+            with patch(
+                "main._run_rembg",
+                side_effect=AssertionError("semi-transparent alpha must be preserved"),
+            ):
+                product = cutout(source, output)
+            self.assertTrue(output.is_file())
+            center = product.getpixel((product.width // 2, product.height // 2))
+            self.assertEqual(center[3], 255)
+
     def test_transparent_margin_still_runs_background_removal(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "product.png"
@@ -420,6 +467,21 @@ class PosterPipelineTests(unittest.TestCase):
             self.assertEqual(result.size, (2400, 1600))
             with Image.open(full) as opened:
                 self.assertEqual(opened.size, (2400, 1600))
+
+    def test_precut_product_is_reused_without_segmentation(self):
+        from api import _use_precut_product
+
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "precut.png"
+            target = Path(temporary) / "product.png"
+            image = Image.new("RGBA", (200, 180), (0, 0, 0, 0))
+            ImageDraw.Draw(image).ellipse((40, 30, 159, 149), fill=(180, 70, 50, 200))
+            image.save(source)
+            product = _use_precut_product(source, target)
+            self.assertTrue(target.is_file())
+            self.assertEqual(product.mode, "RGBA")
+            self.assertEqual(product.getchannel("A").getextrema()[0], 0)
+            self.assertLess(product.width, image.width)
 
     def test_product_rembg_uses_high_quality_postprocessing(self):
         source = Image.new("RGBA", (32, 32), (120, 80, 60, 255))

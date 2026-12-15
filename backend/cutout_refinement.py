@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+import numpy as np
 from PIL import Image, ImageChops, ImageFilter
 
 
@@ -60,6 +61,69 @@ def soften_alpha_edges(image: Image.Image, radius: float = 0.3) -> Image.Image:
     return rgba
 
 
+def solidify_foreground_interior(
+    image: Image.Image,
+    source: Image.Image | None = None,
+    *,
+    threshold: int = 64,
+) -> Image.Image:
+    """Remove partial alpha from the foreground interior while keeping its outer edge.
+
+    Segmentation and colour keying often leave pixels inside an object at
+    50-90% alpha even though the object is not intended to be translucent.
+    The outer silhouette is flood-filled from the canvas border so only the
+    enclosed object body is affected; the one-pixel rim is left untouched for
+    antialiasing. Fully transparent cut-outs inside the object are also kept
+    opaque because this workflow does not preserve transparent materials.
+    """
+    rgba = image.convert("RGBA")
+    pixels = np.asarray(rgba, dtype=np.uint8).copy()
+    alpha = pixels[..., 3]
+    if not np.any(alpha >= threshold):
+        return rgba
+
+    # A small closing joins one-pixel cracks in the segmentation contour
+    # without substantially expanding the silhouette.
+    support = Image.fromarray(
+        np.where(alpha >= threshold, 255, 0).astype(np.uint8),
+        "L",
+    )
+    support = support.filter(ImageFilter.MaxFilter(3)).filter(
+        ImageFilter.MinFilter(3)
+    )
+
+    from scipy import ndimage
+
+    # Filling holes gives the full object body. Eroding one pixel keeps the
+    # original soft alpha at the boundary for antialiasing.
+    filled = ndimage.binary_fill_holes(np.asarray(support) > 0)
+    interior = ndimage.binary_erosion(
+        filled,
+        iterations=1,
+        border_value=0,
+    )
+    if not np.any(interior):
+        return rgba
+    # Preserve deliberate fully transparent holes (for example a handle or
+    # manual erase stroke); only partial-alpha foreground pixels are made
+    # opaque. This removes segmentation translucency without bringing back
+    # holes that the user explicitly erased.
+    opaque_foreground = interior & (pixels[..., 3] > 0)
+
+    if source is not None:
+        source_rgba = source.convert("RGBA")
+        if source_rgba.size != rgba.size:
+            source_rgba = source_rgba.resize(rgba.size, Image.Resampling.LANCZOS)
+        source_pixels = np.asarray(source_rgba, dtype=np.uint8)
+        # Restore original RGB only where alpha was weakened or removed by
+        # segmentation/keying, so fully opaque pixels keep decontaminated RGB.
+        restore = opaque_foreground & (pixels[..., 3] < 250)
+        pixels[restore, :3] = source_pixels[restore, :3]
+
+    pixels[opaque_foreground, 3] = 255
+    return Image.fromarray(pixels, "RGBA")
+
+
 def refine_cutout_with_masks(
     source: Image.Image,
     automatic: Image.Image,
@@ -85,7 +149,57 @@ def refine_cutout_with_masks(
     alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
-    return soften_alpha_edges(result, 0.25)
+    result = soften_alpha_edges(result, 0.25)
+    return solidify_foreground_interior(result, original)
+
+
+def refine_cutout_with_model_masks(
+    source: Image.Image,
+    automatic: Image.Image,
+    keep_mask: Image.Image,
+    erase_mask: Image.Image,
+    segment: Callable[[Image.Image], Image.Image],
+    *,
+    feather_radius: float = 1.2,
+) -> Image.Image:
+    """Re-run segmentation around painted hints, then apply erase constraints."""
+    original = source.convert("RGBA")
+    auto = automatic.convert("RGBA")
+    if auto.size != original.size:
+        auto = auto.resize(original.size, Image.Resampling.LANCZOS)
+    keep = keep_mask.convert("L").resize(original.size, Image.Resampling.LANCZOS)
+    erase = erase_mask.convert("L").resize(original.size, Image.Resampling.LANCZOS)
+    active = ImageChops.lighter(keep, erase)
+    active_box = active.point(lambda value: 255 if value > 8 else 0).getbbox()
+    if active_box is None:
+        return solidify_foreground_interior(auto, original)
+
+    margin = max(
+        24,
+        round(min(original.size) * 0.12),
+    )
+    left = max(0, active_box[0] - margin)
+    top = max(0, active_box[1] - margin)
+    right = min(original.width, active_box[2] + margin)
+    bottom = min(original.height, active_box[3] + margin)
+    crop_box = (left, top, right, bottom)
+    guided_crop = segment(original.crop(crop_box)).convert("RGBA")
+    if guided_crop.size != (right - left, bottom - top):
+        guided_crop = guided_crop.resize((right - left, bottom - top), Image.Resampling.LANCZOS)
+
+    guided = Image.new("RGBA", original.size, (0, 0, 0, 0))
+    guided.alpha_composite(guided_crop, (left, top))
+    if feather_radius > 0:
+        keep = keep.filter(ImageFilter.GaussianBlur(feather_radius))
+        erase = erase.filter(ImageFilter.GaussianBlur(feather_radius))
+
+    rgb = Image.composite(guided.convert("RGB"), auto.convert("RGB"), keep)
+    alpha = Image.composite(guided.getchannel("A"), auto.getchannel("A"), keep)
+    alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
+    result = rgb.convert("RGBA")
+    result.putalpha(alpha)
+    result = soften_alpha_edges(result, 0.25)
+    return solidify_foreground_interior(result, original)
 
 
 def save_cutout_variants(

@@ -18,9 +18,11 @@ if sys.version_info >= (3, 14):
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from cutout_refinement import (
+    alpha_profile,
     matting_mode,
     needs_alpha_refinement,
     soften_alpha_edges as _soften_alpha_edges,
+    solidify_foreground_interior,
 )
 from layout_engine import CANVAS, extract_product_features, fit_text, load_templates, make_candidate
 
@@ -44,6 +46,12 @@ def _needs_background_removal(image: Image.Image) -> bool:
     """Reject transparent margins around an otherwise uncut rectangular image."""
     if image.getchannel("A").getextrema()[0] >= 250:
         return True
+    profile = alpha_profile(image)
+    # A large population of partial-alpha pixels is characteristic of a
+    # deliberate glass / translucent cutout. Running rembg again is both slow
+    # and likely to erase the object's interior.
+    if profile["visiblePixels"] and profile["partialRatio"] >= 0.015:
+        return False
     return _alpha_bbox_coverage(image) > 0.94
 
 
@@ -236,10 +244,16 @@ def _run_rembg(image: Image.Image) -> Image.Image:
     return remove_once(alpha_matting=True, post_process_mask=False)
 
 
+def segment_product(image: Image.Image) -> Image.Image:
+    """Run a fresh product segmentation pass without cropping the canvas."""
+    return _run_rembg(image)
+
+
 def cutout(source, target, alpha_target=None):
     """Use genuine cutouts, but rembg images whose transparency is only a margin."""
     with Image.open(source) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGBA")
+    original = image.copy()
     removed_background = _needs_background_removal(image)
     if removed_background:
         background = _detect_border_background(image)
@@ -255,6 +269,9 @@ def cutout(source, target, alpha_target=None):
             image = _run_rembg(_segmentation_input(image))
             if image.size != original_size:
                 image = image.resize(original_size, Image.Resampling.LANCZOS)
+    # Preserve the real source RGB for any interior pixels whose alpha was
+    # weakened by segmentation or chroma keying.
+    image = solidify_foreground_interior(image, original)
     bounds = image.getchannel("A").getbbox()
     if not bounds:
         raise RuntimeError("未识别到商品主体，请换一张主体清晰的图片。")

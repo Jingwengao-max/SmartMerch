@@ -59,6 +59,11 @@ def require_upload_job(root: Path, job_id: str, request: Request) -> None:
 
 def generated_asset(root: Path, path: Path, request: Request) -> None:
     parts = path.relative_to(root.resolve()).parts
+    if parts and parts[0] == "editor_assets":
+        token = request.cookies.get(_COOKIE, "")
+        if _TOKEN.fullmatch(token):
+            return
+        raise HTTPException(404, "找不到素材。")
     job_depth = 2 if parts[0] in {"analysis", "template_jobs"} else 1
     if len(parts) <= job_depth or any(part.startswith(".") for part in parts):
         raise HTTPException(404, "找不到素材。")

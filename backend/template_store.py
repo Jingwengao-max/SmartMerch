@@ -58,10 +58,12 @@ def validate_template(template: dict[str, Any]) -> None:
             left, top, box_width, box_height = (float(item) for item in bbox)
         except (TypeError, ValueError) as error:
             raise ValueError(f"图层 {layer_id} 的 bbox 必须是数字。") from error
-        if min(left, top, box_width, box_height) < 0 or box_width <= 0 or box_height <= 0:
-            raise ValueError(f"图层 {layer_id} 的 bbox 必须为非负且宽高大于 0。")
-        if left + box_width > 1.000001 or top + box_height > 1.000001:
-            raise ValueError(f"图层 {layer_id} 的 bbox 不能超出画布。")
+        if box_width <= 0 or box_height <= 0:
+            raise ValueError(f"图层 {layer_id} 的 bbox 宽高必须大于 0。")
+        center_x = left + box_width / 2
+        center_y = top + box_height / 2
+        if not 0 <= center_x <= 1 or not 0 <= center_y <= 1:
+            raise ValueError(f"图层 {layer_id} 的中心点不能超出画布。")
         try:
             int(layer.get("zIndex", 0))
             opacity = float(layer.get("opacity", 1))

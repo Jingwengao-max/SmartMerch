@@ -248,18 +248,42 @@ function onPick(e: Event) {
 
         <template v-else-if="state.generating">
           <p class="text-sm text-ink-soft">作品正在被创造…</p>
-          <ul class="space-y-4 pt-2">
-            <li v-for="(g, i) in genSteps" :key="g" class="flex items-center gap-3 text-sm">
-              <span
-                class="w-4 font-mono"
-                :class="i < state.genStep ? 'text-sage' : i === state.genStep ? 'text-ink' : 'text-ink-faint'"
-              >
-                {{ i < state.genStep ? '✓' : i === state.genStep ? '·' : '' }}
-              </span>
-              <span :class="i <= state.genStep ? 'text-ink' : 'text-ink-faint'">{{ g }}</span>
-              <span v-if="state.generating && i === state.genStep" class="text-sage animate-pulse">…</span>
+          <p v-if="state.dynamicTemplate" class="text-xs text-ink-faint">
+            每完成一步都会在这里更新，不需要等待整张海报生成完毕。
+          </p>
+          <div class="border-t border-warm-300 pt-4">
+            <p class="mb-3 font-mono text-[10px] uppercase tracking-[0.18em] text-ink-faint">生成步骤</p>
+            <ul v-if="state.dynamicTemplate" class="space-y-3" aria-live="polite">
+            <li v-if="!state.generationEvents.length" class="flex items-center gap-3 text-sm text-ink-faint">
+              <span class="dot-pulse"></span>
+              正在提交生成任务…
             </li>
-          </ul>
+            <li v-for="event in state.generationEvents" :key="event.key" class="flex items-start gap-3 text-sm">
+              <span
+                class="mt-0.5 w-4 font-mono"
+                :class="event.status === 'done' ? 'text-sage' : event.status === 'failed' ? 'text-red-700' : 'text-ink'"
+              >
+                {{ event.status === 'done' ? '✓' : event.status === 'failed' ? '×' : '·' }}
+              </span>
+              <span :class="event.status === 'done' ? 'text-ink' : event.status === 'failed' ? 'text-red-700' : 'text-ink-soft'">
+                {{ event.message }}
+                <span v-if="event.status === 'running'" class="ml-1 inline-block animate-pulse text-sage">…</span>
+              </span>
+            </li>
+            </ul>
+            <ul v-else class="space-y-4" aria-live="polite">
+              <li v-for="(g, i) in genSteps" :key="g" class="flex items-center gap-3 text-sm">
+                <span
+                  class="w-4 font-mono"
+                  :class="i < state.genStep ? 'text-sage' : i === state.genStep ? 'text-ink' : 'text-ink-faint'"
+                >
+                  {{ i < state.genStep ? '✓' : i === state.genStep ? '·' : '' }}
+                </span>
+                <span :class="i <= state.genStep ? 'text-ink' : 'text-ink-faint'">{{ g }}</span>
+                <span v-if="state.generating && i === state.genStep" class="text-sage animate-pulse">…</span>
+              </li>
+            </ul>
+          </div>
         </template>
 
         <template v-else>

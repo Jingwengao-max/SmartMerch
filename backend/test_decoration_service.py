@@ -1,5 +1,7 @@
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -54,6 +56,45 @@ class DecorationServiceTests(unittest.TestCase):
             },
         ]
 
+    def test_background_removal_inference_runs_concurrently(self):
+        barrier = threading.Barrier(2)
+        state_lock = threading.Lock()
+        active = 0
+        maximum = 0
+
+        def fake_remove(image, **kwargs):
+            nonlocal active, maximum
+            with state_lock:
+                active += 1
+                maximum = max(maximum, active)
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                pass
+            time.sleep(0.05)
+            with state_lock:
+                active -= 1
+            return image.convert("RGBA")
+
+        def run_removal():
+            _remove_background_with_model(
+                Image.new("RGB", (32, 32), (180, 80, 40))
+            )
+
+        with patch("decoration_generator._REMBG_SESSION", None), \
+                patch("decoration_generator._REMBG_MODEL", ""), \
+                patch("rembg.new_session", return_value=object()), \
+                patch("rembg.remove", side_effect=fake_remove), \
+                patch.dict("os.environ", {
+                    "DECORATION_ALPHA_MATTING": "off",
+                }, clear=False):
+            workers = [threading.Thread(target=run_removal) for _ in range(2)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(timeout=5)
+        self.assertEqual(maximum, 2)
+
     def test_detached_text_residue_is_removed_without_cropping_subject(self):
         image = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
         draw = ImageDraw.Draw(image)
@@ -64,10 +105,11 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertLess(cleaned.height, 300)
         self.assertIsNotNone(cleaned.getchannel("A").getbbox())
 
-    def test_every_slot_is_filled_when_generation_fails(self):
+    def test_failed_slots_are_left_empty(self):
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary) / "generated"
             document = {"canvas": {"width": 1080, "height": 1440}, "elements": []}
+            generation_log = {}
 
             def no_generation(*_args, **_kwargs):
                 return None
@@ -80,23 +122,16 @@ class DecorationServiceTests(unittest.TestCase):
                 output_dir=output_dir,
                 public_prefix="/generated/decorations/generated",
                 image_generator=no_generation,
+                generation_log=generation_log,
             )
 
-            self.assertEqual(len(resolved), 2)
-            self.assertEqual(
-                len([item for item in document["elements"]
-                     if item["role"] == "decoration"]),
-                2,
-            )
+            self.assertEqual(resolved, [])
+            self.assertEqual(document["elements"], [])
+            self.assertEqual(len(generation_log), 2)
             self.assertTrue(all(
-                item["sourceStrategy"] == "procedural" for item in resolved
+                record["selected"]["sourceStrategy"] == "skipped"
+                for record in generation_log.values()
             ))
-            for item in resolved:
-                path = output_dir / Path(item["src"]).name
-                self.assertTrue(path.is_file())
-                with Image.open(path) as image:
-                    self.assertEqual(image.mode, "RGBA")
-                    self.assertIsNotNone(image.getchannel("A").getbbox())
 
     def test_every_slot_uses_generated_asset_when_available(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -134,6 +169,47 @@ class DecorationServiceTests(unittest.TestCase):
                     0.5,
                     places=1,
                 )
+
+    def test_decoration_workers_emit_running_and_done_progress(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "generated"
+            document = {"canvas": {"width": 1080, "height": 1440}, "elements": []}
+            progress = []
+
+            def generate(slot, prompt, palette, directory, prefix):
+                directory.mkdir(parents=True, exist_ok=True)
+                path = directory / f"{slot['slotId']}.png"
+                Image.new("RGBA", (120, 120), (180, 70, 45, 255)).save(path)
+                return {
+                    "id": slot["slotId"],
+                    "name": "生成装饰",
+                    "src": f"{prefix}/{path.name}",
+                    "width": 120,
+                    "height": 120,
+                    "sourceStrategy": "generated",
+                    "validation": {"checked": True, "allowed": True},
+                }
+
+            resolved = fill_required_decoration_slots(
+                document,
+                self._slots(),
+                poster_prompt="测试",
+                slot_prompts={
+                    "decor_top_left": "左侧装饰",
+                    "decor_bottom_right": "右侧装饰",
+                },
+                palette=["#fff", "#c65d45", "#6f2416"],
+                output_dir=output_dir,
+                public_prefix="/generated/decorations/generated",
+                image_generator=generate,
+                on_progress=progress.append,
+            )
+            self.assertEqual(len(resolved), 2)
+            self.assertEqual(
+                [item["status"] for item in progress],
+                ["running", "running", "done", "done"],
+            )
+            self.assertTrue(any("已生成装饰" in item["message"] for item in progress))
 
     def test_generated_image_is_downscaled_and_not_distorted(self):
         source = Image.new("RGBA", (2000, 1000), (0, 0, 0, 0))
@@ -270,6 +346,45 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertFalse(validation["allowed"])
         self.assertTrue(validation["isDecorativeFrame"])
         self.assertEqual(validation["observedSubject"], "铁艺镂空框")
+
+    def test_semantic_validator_accepts_loosely_related_wireframe(self):
+        response = Mock()
+        response.status_code = 200
+        response.ok = True
+        response.raise_for_status.return_value = None
+        response.json.return_value = {
+            "choices": [{
+                "message": {
+                    "content": (
+                        '{"has_text":false,"single_subject":true,'
+                        '"full_poster":false,"matches_request":false,'
+                        '"related_to_request":true,'
+                        '"is_real_object":false,"is_decorative_frame":true,'
+                        '"observed_subject":"菱形线框水晶",'
+                        '"relation_reason":"仍是水晶的菱形晶体轮廓",'
+                        '"reason":"线框化表现"}'
+                    ),
+                },
+            }],
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "decor.png"
+            Image.new("RGBA", (64, 64), (200, 80, 50, 255)).save(path)
+            with patch(
+                "decoration_generator.ai_configured",
+                return_value=True,
+            ), patch.dict("os.environ", {
+                "AI_API_URL": "https://example.test/v1",
+                "AI_API_KEY": "test",
+            }, clear=False), patch("requests.post", return_value=response):
+                validation = _validate_decoration_asset(
+                    path,
+                    "单颗多面切割水晶",
+                    "装饰",
+                )
+        self.assertTrue(validation["allowed"])
+        self.assertTrue(validation["relatedToRequest"])
+        self.assertTrue(validation["isDecorativeFrame"])
 
     def test_semantic_validator_accepts_string_booleans_from_vision_model(self):
         response = Mock()

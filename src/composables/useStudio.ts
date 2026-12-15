@@ -5,16 +5,18 @@ import {
   fetchPosterTemplate,
   fetchStyleSpecs,
   generateCopy,
-  generateFromPosterTemplate,
   generatePosters,
   generateTemplateCopy,
+  fetchGenerationJob,
   listPosterTemplates,
   refineCopy,
   refineCutout,
   refineTemplateCopy,
+  startPosterTemplateGeneration,
   translateProductName,
   type CopyFeedback,
   type CopyVariant,
+  type GenerationJobEvent,
   type PosterCandidate,
   type PosterDocument,
   type StyleField,
@@ -101,6 +103,7 @@ const state = reactive({
   copywriting: [] as CopyVariant[],
   aiWarning: '',
   generating: false,
+  generationEvents: [] as GenerationJobEvent[],
   genStep: -1,
   generated: false,
   candidates: [] as PosterCandidate[],
@@ -181,14 +184,20 @@ async function setFile(file: File) {
   })
 
   const cutoutTask = cutoutProduct(file)
-    .then((result) => {
+    .then(async (result) => {
       if (!isCurrent()) return
       state.jobId = result.jobId
       state.uploadJobId = result.jobId
       state.cutoutUrl = assetUrl(result.cutoutUrl)
       state.editorCutoutUrl = assetUrl(result.editorCutoutUrl || result.cutoutUrl)
       state.image = state.cutoutUrl
-      state.cutoutFile = null
+      const cutoutResponse = await fetch(state.cutoutUrl, { cache: 'no-store' })
+      if (!cutoutResponse.ok) throw new Error('读取透明商品图失败。')
+      const cutoutBlob = await cutoutResponse.blob()
+      const safeName = state.imageName.replace(/\.[^.]+$/, '') || 'product'
+      state.cutoutFile = new File([cutoutBlob], `${safeName}-cutout.png`, {
+        type: 'image/png',
+      })
       state.cutoutManuallyRefined = false
       state.bgRemoved = true
     })
@@ -465,24 +474,43 @@ async function startGenerate() {
   }, 900)
   try {
     if (state.dynamicTemplate) {
-      const result = await generateFromPosterTemplate({
+      window.clearInterval(progress)
+      state.generationEvents = []
+      const started = await startPosterTemplateGeneration({
         templateId: state.dynamicTemplate.templateId,
         image: generationImage,
         uploadJobId: state.uploadJobId,
         content: { ...state.copy },
+        precut: Boolean(state.cutoutFile),
       })
-      if (!isCurrent()) return
-      state.jobId = result.jobId
-      state.candidates = [{
-        ...result.document,
-        previewUrl: assetUrl(result.previewUrl),
-        backgroundProvider: 'template-instantiator',
-      }]
-      state.selectedCandidateIndex = 0
-      state.editorDocument = JSON.parse(JSON.stringify(result.document)) as PosterDocument
-      state.docVersion++
-      state.generated = true
-      state.genStep = genSteps.length - 1
+      state.jobId = started.jobId
+      let terminal = false
+      while (!terminal) {
+        if (!isCurrent()) return
+        const job = await fetchGenerationJob(started.jobId)
+        if (!isCurrent()) return
+        state.generationEvents = job.events
+        if (job.status === 'failed') {
+          throw new Error(job.error || '模板生成失败。')
+        }
+        if (job.status !== 'completed' || !job.result) {
+          await new Promise((resolve) => window.setTimeout(resolve, 650))
+          continue
+        }
+        const result = job.result
+        state.jobId = result.jobId
+        state.candidates = [{
+          ...result.document,
+          previewUrl: assetUrl(result.previewUrl),
+          backgroundProvider: 'template-instantiator',
+        }]
+        state.selectedCandidateIndex = 0
+        state.editorDocument = JSON.parse(JSON.stringify(result.document)) as PosterDocument
+        state.docVersion++
+        state.generated = true
+        state.genStep = genSteps.length - 1
+        terminal = true
+      }
       return
     }
     const result = await generatePosters({
@@ -490,6 +518,7 @@ async function startGenerate() {
       uploadJobId: state.uploadJobId,
       style: state.style,
       copy: { ...state.copy },
+      precut: Boolean(state.cutoutFile),
     })
     if (!isCurrent()) return
     state.jobId = result.jobId
@@ -524,7 +553,7 @@ function reset() {
     bgRemoved: false, analyzing: false, translating: false, refiningIndex: -1,
     style: null, fields: [], copy: {}, copyByStyle: {}, copywriting: [],
     dynamicTemplate: null,
-    aiWarning: '', generating: false, genStep: -1, generated: false,
+    aiWarning: '', generating: false, generationEvents: [], genStep: -1, generated: false,
     candidates: [], editorDocument: null, selectedCandidateIndex: 0, error: '',
   })
   step.value = 0

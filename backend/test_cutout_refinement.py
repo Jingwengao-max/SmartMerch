@@ -11,8 +11,10 @@ from cutout_refinement import (
     matting_mode,
     needs_alpha_refinement,
     refine_cutout_with_masks,
+    refine_cutout_with_model_masks,
     save_cutout_variants,
     soften_alpha_edges,
+    solidify_foreground_interior,
 )
 
 
@@ -50,6 +52,21 @@ class CutoutRefinementTests(unittest.TestCase):
         self.assertGreater(profile["visiblePixels"], 0)
         self.assertIn("visibleBorderRatio", profile)
 
+    def test_interior_alpha_becomes_fully_opaque_while_outer_edge_stays_soft(self):
+        image = Image.new("RGBA", (120, 120), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((20, 20, 99, 99), fill=(110, 80, 70, 180))
+        draw.ellipse((45, 45, 74, 74), fill=(0, 0, 0, 0))
+        source = Image.new("RGBA", image.size, (200, 60, 40, 255))
+
+        result = solidify_foreground_interior(image, source)
+
+        self.assertEqual(result.getpixel((60, 60))[3], 0)
+        self.assertEqual(result.getpixel((35, 35))[3], 255)
+        self.assertEqual(result.getpixel((35, 35))[:3], (200, 60, 40))
+        self.assertEqual(result.getpixel((0, 0))[3], 0)
+        self.assertLess(result.getpixel((60, 20))[3], 255)
+
     def test_manual_keep_brush_recovers_missing_translucent_area(self):
         source = Image.new("RGBA", (100, 100), (180, 90, 70, 150))
         automatic = Image.new("RGBA", (100, 100), (180, 90, 70, 0))
@@ -57,15 +74,25 @@ class CutoutRefinementTests(unittest.TestCase):
         keep = Image.new("L", (100, 100), 0)
         ImageDraw.Draw(keep).rectangle((50, 0, 99, 99), fill=255)
         erase = Image.new("L", (100, 100), 0)
-        refined = refine_cutout_with_masks(
+        calls = []
+
+        def segment(image):
+            calls.append(image.size)
+            guided = Image.new("RGBA", image.size, (180, 90, 70, 150))
+            return guided
+
+        refined = refine_cutout_with_model_masks(
             source,
             automatic,
             keep,
             erase,
+            segment,
             feather_radius=0,
         )
-        self.assertEqual(refined.getpixel((75, 50))[3], 150)
+        self.assertEqual(refined.getpixel((75, 50))[3], 255)
         self.assertEqual(refined.getpixel((25, 50))[3], 0)
+        self.assertEqual(len(calls), 1)
+        self.assertNotEqual(calls[0], source.size)
 
     def test_manual_erase_brush_removes_residual_area(self):
         source = Image.new("RGBA", (100, 100), (180, 90, 70, 255))
@@ -73,11 +100,16 @@ class CutoutRefinementTests(unittest.TestCase):
         keep = Image.new("L", (100, 100), 0)
         erase = Image.new("L", (100, 100), 0)
         ImageDraw.Draw(erase).rectangle((40, 40, 60, 60), fill=255)
-        refined = refine_cutout_with_masks(
+
+        def segment(image):
+            return image.copy()
+
+        refined = refine_cutout_with_model_masks(
             source,
             automatic,
             keep,
             erase,
+            segment,
             feather_radius=0,
         )
         self.assertEqual(refined.getpixel((50, 50))[3], 0)

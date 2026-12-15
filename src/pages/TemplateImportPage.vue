@@ -3,6 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { FONT_GROUPS } from '@/data/fonts'
 import {
+  POSTER_ROLE_OPTIONS,
+  normalizePosterRole,
+  posterRoleLabel,
+} from '@/data/posterRoles'
+import {
   analyzeReferencePoster,
   assetUrl,
   compilePosterTemplate,
@@ -10,6 +15,7 @@ import {
   listPosterTemplates,
   savePosterTemplate,
   updatePosterTemplate,
+  uploadEditorAsset,
   type PosterAnalysis,
   type PosterObservation,
   type PosterTemplate,
@@ -19,29 +25,24 @@ import {
   BACKGROUND_TEXTURES,
   backgroundTextureStyle,
 } from '@/utils/backgroundTexture'
+import { referenceProductColor } from '@/utils/color'
+import { copyLayer, pasteLayer } from '@/utils/layerClipboard'
+import { resizeRotatedBox, type ResizeDirection } from '@/utils/layerGeometry'
+import ImageCropDialog from '@/components/studio/ImageCropDialog.vue'
 
-type ResizeDirection = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
-type TextStyleKey = 'fontId' | 'fontSize' | 'fontWeight' | 'color' | 'textAlign' | 'writingMode'
+type TextStyleKey =
+  | 'fontId'
+  | 'fontSize'
+  | 'fontWeight'
+  | 'color'
+  | 'textAlign'
+  | 'writingMode'
+  | 'lineHeight'
+  | 'letterSpacing'
+  | 'verticalAlign'
 
 const STORAGE_KEY = 'smartmerch:poster-analysis'
-const roleOptions = [
-  { value: 'title', label: '主标题' },
-  { value: 'productName', label: '商品名' },
-  { value: 'subtitle', label: '副标题' },
-  { value: 'sellingPoint', label: '卖点' },
-  { value: 'price', label: '价格' },
-  { value: 'slogan', label: '品牌口号' },
-  { value: 'footer', label: '底部说明' },
-  { value: 'badge', label: '徽章' },
-  { value: 'product', label: '商品主体' },
-  { value: 'logo', label: 'Logo' },
-  { value: 'decoration', label: '装饰物' },
-  { value: 'colorBlock', label: '色块' },
-  { value: 'environmentBackground', label: '环境背景' },
-  { value: 'geometricPattern', label: '几何图案' },
-  { value: 'productSupport', label: '支撑/展示商品的物体' },
-  { value: 'unknown', label: '未确定' },
-]
+const roleOptions = POSTER_ROLE_OPTIONS
 const resizeDirections: ResizeDirection[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 const handleClasses: Record<ResizeDirection, string> = {
   nw: '-left-1.5 -top-1.5 cursor-nwse-resize',
@@ -65,6 +66,11 @@ const renameDraft = ref('')
 const selectedId = ref<string | null>(null)
 const draggingLayerId = ref<string | null>(null)
 const dragOverLayerId = ref<string | null>(null)
+const layersOpen = ref(false)
+const history = ref<PosterAnalysis[]>([])
+const future = ref<PosterAnalysis[]>([])
+const guides = ref<Array<{ axis: 'x' | 'y'; position: number }>>([])
+const cropOpen = ref(false)
 const posterRef = ref<HTMLElement | null>(null)
 const analyzing = ref(false)
 const compiling = ref(false)
@@ -81,6 +87,17 @@ const selected = computed(() => analysis.value?.observations.find(
 const orderedObservations = computed(() => analysis.value
   ? [...analysis.value.observations].sort((a, b) => (b.zIndex || 0) - (a.zIndex || 0))
   : [])
+const overlappingObservations = computed(() => {
+  const active = selected.value
+  if (!active || !analysis.value) return []
+  const activeBounds = rotatedBounds(active)
+  return analysis.value.observations
+    .filter((item) => (
+      item.id !== active.id
+      && overlapsBounds(activeBounds, rotatedBounds(item))
+    ))
+    .sort((a, b) => Number(b.zIndex || 0) - Number(a.zIndex || 0))
+})
 const selectedFontId = computed(() => String(selected.value?.style?.fontId || 'sans'))
 const backgroundColor = computed(() => {
   const palette = Array.isArray(analysis.value?.style?.palette)
@@ -103,6 +120,10 @@ const backgroundPreviewStyle = computed(() => backgroundTextureStyle(
   backgroundTextureIntensity.value,
   backgroundTextureScale.value,
 ))
+const productReferenceColor = computed(() => referenceProductColor(
+  analysis.value?.style,
+  backgroundColor.value,
+))
 
 function replaceLocalPreview(url: string) {
   if (localPreview.value.startsWith('blob:')) URL.revokeObjectURL(localPreview.value)
@@ -110,16 +131,63 @@ function replaceLocalPreview(url: string) {
 }
 
 function roleLabel(value: string | undefined) {
-  return roleOptions.find((item) => item.value === value)?.label || value || '未确定'
+  return posterRoleLabel(value)
+}
+
+function normalizeObservationBbox(observation: PosterObservation) {
+  const canvas = analysis.value?.canvas
+  const canvasWidth = Number(canvas?.width || 1080)
+  const canvasHeight = Number(canvas?.height || 1440)
+  const source = Array.isArray(observation.bbox) && observation.bbox.length === 4
+    ? observation.bbox.map(Number)
+    : [0.2, 0.2, 0.3, 0.1]
+  let bbox = source.every(Number.isFinite)
+    ? [...source]
+    : [0.2, 0.2, 0.3, 0.1]
+  const normalizedLike = (
+    Math.max(...bbox.map((value) => Math.abs(value))) <= 2.000001
+    && bbox[2] <= 1.500001
+    && bbox[3] <= 1.500001
+  )
+  if (!normalizedLike) {
+    if (
+      bbox.every((value) => value >= 0 && value <= 100)
+      && bbox[0] + bbox[2] <= 100.000001
+      && bbox[1] + bbox[3] <= 100.000001
+    ) {
+      bbox = bbox.map((value) => value / 100)
+    } else {
+      bbox = [
+        bbox[0] / canvasWidth,
+        bbox[1] / canvasHeight,
+        bbox[2] / canvasWidth,
+        bbox[3] / canvasHeight,
+      ]
+    }
+  }
+  let width = Math.max(0.02, Number(bbox[2]) || 0.02)
+  let height = Math.max(0.02, Number(bbox[3]) || 0.02)
+  let centerX = Number(bbox[0]) + width / 2
+  let centerY = Number(bbox[1]) + height / 2
+  centerX = Math.max(0, Math.min(1, centerX))
+  centerY = Math.max(0, Math.min(1, centerY))
+  observation.bbox = [
+    Math.round((centerX - width / 2) * 1_000_000) / 1_000_000,
+    Math.round((centerY - height / 2) * 1_000_000) / 1_000_000,
+    Math.round(width * 1_000_000) / 1_000_000,
+    Math.round(height * 1_000_000) / 1_000_000,
+  ]
 }
 
 function normalizeObservations() {
   if (!analysis.value) return
   analysis.value.observations.forEach((observation, index) => {
+    normalizeObservationBbox(observation)
     observation.zIndex = Number(observation.zIndex || index + 1)
     observation.opacity = Number(observation.opacity ?? 1)
     observation.rotation = Number(observation.rotation || 0)
     observation.style = observation.style || {}
+    inferWritingMode(observation)
   })
   const palette = Array.isArray(analysis.value.style?.palette)
     ? analysis.value.style.palette
@@ -140,8 +208,34 @@ function normalizeObservations() {
   }
 }
 
+function inferWritingMode(observation: PosterObservation) {
+  if (observation.type !== 'text') return
+  if (
+    observation.style?.writingModeSource === 'manual'
+    || observation.style?.writingModeSource === 'vision'
+  ) return
+  if (
+    observation.style?.writingMode === 'horizontal'
+    || observation.style?.writingMode === 'vertical'
+  ) {
+    observation.style = {
+      ...(observation.style || {}),
+      writingModeSource: 'vision',
+    }
+    return
+  }
+  observation.style = {
+    ...(observation.style || {}),
+    writingModeSource: 'inferred',
+    writingMode: observation.bbox[3] > observation.bbox[2] * 1.6
+      ? 'vertical'
+      : 'horizontal',
+  }
+}
+
 function updateBackgroundColor(color: string) {
   if (!analysis.value) return
+  checkpoint()
   analysis.value.background = {
     ...(analysis.value.background || {}),
     mode: 'solid',
@@ -152,6 +246,7 @@ function updateBackgroundColor(color: string) {
 
 function updateBackgroundTexture(texture: string) {
   if (!analysis.value) return
+  checkpoint()
   analysis.value.background = {
     ...(analysis.value.background || {}),
     texture,
@@ -166,6 +261,7 @@ function updateBackgroundTextureNumber(
   if (!analysis.value) return
   const parsed = Number(value)
   if (!Number.isFinite(parsed)) return
+  checkpoint()
   analysis.value.background = {
     ...(analysis.value.background || {}),
     [key]: key === 'textureIntensity'
@@ -197,6 +293,8 @@ function restoreAnalysis() {
     if (!saved) return
     analysis.value = JSON.parse(saved) as PosterAnalysis
     normalizeObservations()
+    history.value = []
+    future.value = []
     templateName.value = `${analysis.value.style?.category || '参考海报'}模板`
     savedMessage.value = '已恢复上次保存的解析'
   } catch {
@@ -208,6 +306,37 @@ function saveAnalysis() {
   if (!analysis.value) return
   localStorage.setItem(STORAGE_KEY, JSON.stringify(analysis.value))
   savedMessage.value = `已保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`
+}
+
+function checkpoint() {
+  if (!analysis.value) return
+  history.value.push(JSON.parse(JSON.stringify(analysis.value)) as PosterAnalysis)
+  if (history.value.length > 40) history.value.shift()
+  future.value = []
+}
+
+function restoreSnapshot(snapshot: PosterAnalysis) {
+  analysis.value = JSON.parse(JSON.stringify(snapshot)) as PosterAnalysis
+  normalizeObservations()
+  if (!analysis.value.observations.some((item) => item.id === selectedId.value)) {
+    selectedId.value = orderedObservations.value[0]?.id ?? null
+  }
+  template.value = null
+  saveAnalysis()
+}
+
+function undo() {
+  const previous = history.value.pop()
+  if (!previous || !analysis.value) return
+  future.value.push(JSON.parse(JSON.stringify(analysis.value)) as PosterAnalysis)
+  restoreSnapshot(previous)
+}
+
+function redo() {
+  const next = future.value.pop()
+  if (!next || !analysis.value) return
+  history.value.push(JSON.parse(JSON.stringify(analysis.value)) as PosterAnalysis)
+  restoreSnapshot(next)
 }
 
 async function loadTemplateLibrary() {
@@ -264,6 +393,8 @@ function chooseFile(event: Event) {
   analysis.value = null
   template.value = null
   selectedId.value = null
+  history.value = []
+  future.value = []
   error.value = ''
   savedMessage.value = ''
   replaceLocalPreview(URL.createObjectURL(selectedFile))
@@ -279,6 +410,8 @@ async function analyze() {
     result.generationPrompt = result.generationPrompt || ''
     analysis.value = result
     normalizeObservations()
+    history.value = []
+    future.value = []
     selectedId.value = result.observations[0]?.id ?? null
     templateName.value = `${String(result.style?.category || '参考海报')}模板`
   } catch (reason) {
@@ -291,12 +424,17 @@ async function analyze() {
 function updateRole(id: string, role: string) {
   const target = analysis.value?.observations.find((item) => item.id === id)
   if (target) {
-    target.roleCandidate = role
+    checkpoint()
+    target.roleCandidate = normalizePosterRole(role)
     if (role === 'decoration' && !target.importance) {
       target.importance = 'secondary'
     }
-    if (role === 'colorBlock' && !target.style?.fill) {
-      target.style = { ...(target.style || {}), fill: backgroundColor.value }
+    if (role === 'colorBlock') {
+      target.fill = productReferenceColor.value
+      target.style = {
+        ...(target.style || {}),
+        fill: productReferenceColor.value,
+      }
     }
     saveAnalysis()
   }
@@ -312,13 +450,15 @@ function updateColorBlockFill(id: string, color: string) {
 function updateImportance(id: string, importance: 'primary' | 'secondary') {
   const target = analysis.value?.observations.find((item) => item.id === id)
   if (target) {
+    checkpoint()
     target.importance = importance
     saveAnalysis()
   }
 }
 
-function addObservation(type: 'text' | 'image') {
+function addObservation(type: 'text' | 'image' | 'shape') {
   if (!analysis.value) return
+  checkpoint()
   const highestZ = Math.max(0, ...analysis.value.observations.map(
     (item) => Number(item.zIndex || 0),
   ))
@@ -346,7 +486,8 @@ function addObservation(type: 'text' | 'image') {
           textAlign: 'left',
         },
       }
-    : {
+    : type === 'image'
+      ? {
         id,
         type: 'image',
         roleCandidate: 'decoration',
@@ -361,6 +502,21 @@ function addObservation(type: 'text' | 'image') {
         reviewRequired: false,
         style: {},
       }
+      : {
+        id,
+        type: 'shape',
+        roleCandidate: 'colorBlock',
+        description: '',
+        text: '',
+        bbox: [0.2, 0.2, 0.3, 0.18],
+        rotation: 0,
+        zIndex: highestZ + 1,
+        opacity: 1,
+        confidence: 1,
+        reviewRequired: false,
+        fill: productReferenceColor.value,
+        style: { fill: productReferenceColor.value, shape: 'rect' },
+      }
   analysis.value.observations.push(observation)
   selectedId.value = id
   saveAnalysis()
@@ -374,6 +530,7 @@ function deleteObservation(id: string) {
     || target.roleCandidate
     || target.id
   if (!window.confirm(`确定删除「${label}」图层吗？`)) return
+  checkpoint()
   analysis.value.observations = analysis.value.observations.filter(
     (item) => item.id !== id,
   )
@@ -387,6 +544,50 @@ function deleteObservation(id: string) {
 function updateText(id: string, value: string) {
   updateObservation(id, (item) => {
     item.text = value
+  })
+}
+
+async function uploadObservationImage(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !selected.value || selected.value.type !== 'image') return
+  try {
+    const asset = await uploadEditorAsset(file)
+    updateObservation(selected.value.id, (item) => {
+      item.assetId = asset.url
+    })
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '图片上传失败'
+  }
+}
+
+function observationImageCropStyle(observation: PosterObservation) {
+  const crop = observation.crop ?? { x: 0, y: 0, width: 1, height: 1 }
+  const width = Math.max(0.01, Math.min(1, Number(crop.width)))
+  const height = Math.max(0.01, Math.min(1, Number(crop.height)))
+  const x = Math.max(0, Math.min(1 - width, Number(crop.x)))
+  const y = Math.max(0, Math.min(1 - height, Number(crop.y)))
+  return {
+    width: `${100 / width}%`,
+    height: `${100 / height}%`,
+    left: `${-(x / width) * 100}%`,
+    top: `${-(y / height) * 100}%`,
+  }
+}
+
+function applyObservationCrop(crop: { x: number; y: number; width: number; height: number }) {
+  if (!selected.value) return
+  updateObservation(selected.value.id, (item) => {
+    item.crop = crop
+  })
+  cropOpen.value = false
+}
+
+function restoreObservationImage() {
+  if (!selected.value) return
+  updateObservation(selected.value.id, (item) => {
+    delete item.crop
   })
 }
 
@@ -410,6 +611,7 @@ function updateType(id: string, type: PosterObservation['type']) {
 function updateObservation(id: string, updater: (item: PosterObservation) => void) {
   const target = analysis.value?.observations.find((item) => item.id === id)
   if (!target) return
+  checkpoint()
   updater(target)
   saveAnalysis()
 }
@@ -437,17 +639,21 @@ function updateBox(id: string, index: number, percentage: string) {
       bbox[index] = Math.max(0.02, Math.min(value, 1 - bbox[index - 2]))
     }
     item.bbox = bbox as [number, number, number, number]
+    inferWritingMode(item)
   })
 }
 
 function updateStyle(id: string, key: TextStyleKey, value: string | number) {
   updateObservation(id, (item) => {
     item.style = item.style || {}
-    item.style[key] = key === 'fontSize' || key === 'fontWeight'
+    item.style[key] = ['fontSize', 'fontWeight', 'lineHeight', 'letterSpacing'].includes(key)
       ? Number(value)
       : value
     if (key === 'fontId') {
       item.style.fontSelection = 'manual'
+    }
+    if (key === 'writingMode') {
+      item.style.writingModeSource = 'manual'
     }
     if (key === 'fontSize') {
       item.style.referenceFontSize = Number(value)
@@ -458,6 +664,164 @@ function updateStyle(id: string, key: TextStyleKey, value: string | number) {
 
 function selectObservation(id: string) {
   selectedId.value = id
+}
+
+function applyObservationOrder(next: PosterObservation[]) {
+  if (!analysis.value) return
+  next.forEach((item, index) => {
+    item.zIndex = next.length - index
+  })
+  analysis.value.observations = next
+  saveAnalysis()
+}
+
+function moveObservation(id: string, offset: -1 | 1) {
+  const next = [...orderedObservations.value]
+  const sourceIndex = next.findIndex((item) => item.id === id)
+  const targetIndex = sourceIndex + offset
+  if (sourceIndex < 0 || targetIndex < 0 || targetIndex >= next.length) return
+  checkpoint()
+  const [moved] = next.splice(sourceIndex, 1)
+  next.splice(targetIndex, 0, moved)
+  applyObservationOrder(next)
+  selectedId.value = id
+}
+
+function rotatedBounds(observation: PosterObservation) {
+  const canvasWidth = Number(analysis.value?.canvas.width || 1)
+  const canvasHeight = Number(analysis.value?.canvas.height || 1)
+  const angle = Number(observation.rotation || 0) * Math.PI / 180
+  const cosine = Math.abs(Math.cos(angle))
+  const sine = Math.abs(Math.sin(angle))
+  const halfWidth = (
+    observation.bbox[2] * canvasWidth * cosine
+    + observation.bbox[3] * canvasHeight * sine
+  ) / 2 / canvasWidth
+  const halfHeight = (
+    observation.bbox[2] * canvasWidth * sine
+    + observation.bbox[3] * canvasHeight * cosine
+  ) / 2 / canvasHeight
+  const centerX = observation.bbox[0] + observation.bbox[2] / 2
+  const centerY = observation.bbox[1] + observation.bbox[3] / 2
+  return {
+    left: centerX - halfWidth,
+    right: centerX + halfWidth,
+    top: centerY - halfHeight,
+    bottom: centerY + halfHeight,
+  }
+}
+
+function overlapsBounds(
+  first: { left: number; right: number; top: number; bottom: number },
+  second: { left: number; right: number; top: number; bottom: number },
+) {
+  return (
+    Math.min(first.right, second.right) - Math.max(first.left, second.left) > 0.001
+    && Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top) > 0.001
+  )
+}
+
+function pointInsideObservation(
+  event: PointerEvent,
+  observation: PosterObservation,
+) {
+  if (!posterRef.value || !analysis.value) return false
+  const bounds = posterRef.value.getBoundingClientRect()
+  const canvasWidth = Number(analysis.value.canvas.width || 1)
+  const canvasHeight = Number(analysis.value.canvas.height || 1)
+  const x = (
+    (event.clientX - bounds.left) / bounds.width
+    - (observation.bbox[0] + observation.bbox[2] / 2)
+  ) * canvasWidth
+  const y = (
+    (event.clientY - bounds.top) / bounds.height
+    - (observation.bbox[1] + observation.bbox[3] / 2)
+  ) * canvasHeight
+  const angle = -Number(observation.rotation || 0) * Math.PI / 180
+  const localX = x * Math.cos(angle) - y * Math.sin(angle)
+  const localY = x * Math.sin(angle) + y * Math.cos(angle)
+  return (
+    Math.abs(localX) <= observation.bbox[2] * canvasWidth / 2
+    && Math.abs(localY) <= observation.bbox[3] * canvasHeight / 2
+  )
+}
+
+function snapObservationPosition(
+  origin: number[],
+  deltaX: number,
+  deltaY: number,
+  observation: PosterObservation,
+  previewWidth: number,
+  previewHeight: number,
+) {
+  const active = rotatedBounds({
+    ...observation,
+    bbox: [
+      origin[0] + deltaX,
+      origin[1] + deltaY,
+      origin[2],
+      origin[3],
+    ],
+  })
+  const targetsX = [0, 0.5, 1]
+  const targetsY = [0, 0.5, 1]
+  for (const item of analysis.value?.observations || []) {
+    if (item.id === observation.id) continue
+    const bounds = rotatedBounds(item)
+    targetsX.push(bounds.left, (bounds.left + bounds.right) / 2, bounds.right)
+    targetsY.push(bounds.top, (bounds.top + bounds.bottom) / 2, bounds.bottom)
+  }
+  const nearest = (anchors: number[], targets: number[], threshold: number) => {
+    let bestDelta = threshold + 1
+    let position: number | null = null
+    for (const target of targets) {
+      for (const anchor of anchors) {
+        const delta = target - anchor
+        if (Math.abs(delta) < Math.abs(bestDelta)) {
+          bestDelta = delta
+          position = target
+        }
+      }
+    }
+    return Math.abs(bestDelta) <= threshold
+      ? { delta: bestDelta, position }
+      : { delta: 0, position: null }
+  }
+  const xSnap = nearest(
+    [active.left, (active.left + active.right) / 2, active.right],
+    targetsX,
+    8 / Math.max(1, previewWidth),
+  )
+  const ySnap = nearest(
+    [active.top, (active.top + active.bottom) / 2, active.bottom],
+    targetsY,
+    8 / Math.max(1, previewHeight),
+  )
+  return {
+    deltaX: deltaX + xSnap.delta,
+    deltaY: deltaY + ySnap.delta,
+    guides: [
+      ...(xSnap.position === null ? [] : [{ axis: 'x' as const, position: xSnap.position }]),
+      ...(ySnap.position === null ? [] : [{ axis: 'y' as const, position: ySnap.position }]),
+    ],
+  }
+}
+
+function beginObservationInteraction(
+  event: PointerEvent,
+  hitObservation: PosterObservation,
+) {
+  if (event.button !== 0) return
+  const active = selected.value
+  if (
+    active
+    && active.id !== hitObservation.id
+    && pointInsideObservation(event, active)
+  ) {
+    startMove(event, active)
+    return
+  }
+  startMove(event, hitObservation)
 }
 
 function startMove(event: PointerEvent, observation: PosterObservation) {
@@ -471,20 +835,43 @@ function startMove(event: PointerEvent, observation: PosterObservation) {
   const startX = event.clientX
   const startY = event.clientY
   const origin = [...observation.bbox]
+  let changed = false
   const move = (next: PointerEvent) => {
-    const dx = (next.clientX - startX) / bounds.width
-    const dy = (next.clientY - startY) / bounds.height
-    observation.bbox = [
-      Math.max(0, Math.min(1 - origin[2], origin[0] + dx)),
-      Math.max(0, Math.min(1 - origin[3], origin[1] + dy)),
+    const rawDeltaX = (next.clientX - startX) / bounds.width
+    const rawDeltaY = (next.clientY - startY) / bounds.height
+    const snapped = snapObservationPosition(
+      origin,
+      rawDeltaX,
+      rawDeltaY,
+      observation,
+      bounds.width,
+      bounds.height,
+    )
+    const nextBbox: [number, number, number, number] = [
+      Math.max(
+        -origin[2] / 2,
+        Math.min(1 - origin[2] / 2, origin[0] + snapped.deltaX),
+      ),
+      Math.max(
+        -origin[3] / 2,
+        Math.min(1 - origin[3] / 2, origin[1] + snapped.deltaY),
+      ),
       origin[2],
       origin[3],
     ]
+    if (!changed && nextBbox.some((value, index) => value !== observation.bbox[index])) {
+      checkpoint()
+      changed = true
+    }
+    if (!changed) return
+    observation.bbox = nextBbox
+    guides.value = snapped.guides
   }
   const end = () => {
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', end)
-    saveAnalysis()
+    guides.value = []
+    if (changed) saveAnalysis()
   }
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', end)
@@ -503,34 +890,38 @@ function startResize(event: PointerEvent, observation: PosterObservation,
   const rotation = Number(observation.rotation || 0) * Math.PI / 180
   const cosine = Math.cos(rotation)
   const sine = Math.sin(rotation)
-  const originCenterX = origin[0] + origin[2] / 2
-  const originCenterY = origin[1] + origin[3] / 2
+  let changed = false
   const move = (next: PointerEvent) => {
     const dx = next.clientX - startX
     const dy = next.clientY - startY
     const localX = (dx * cosine + dy * sine) / bounds.width
     const localY = (-dx * sine + dy * cosine) / bounds.height
-    const leftDelta = direction.includes('w') ? localX : 0
-    const rightDelta = direction.includes('e') ? localX : 0
-    const topDelta = direction.includes('n') ? localY : 0
-    const bottomDelta = direction.includes('s') ? localY : 0
-    const width = Math.max(0.02, Math.min(1, origin[2] + rightDelta - leftDelta))
-    const height = Math.max(0.02, Math.min(1, origin[3] + bottomDelta - topDelta))
-    const centerLocalX = (leftDelta + rightDelta) / 2
-    const centerLocalY = (topDelta + bottomDelta) / 2
-    const centerX = originCenterX + centerLocalX * cosine - centerLocalY * sine
-    const centerY = originCenterY + centerLocalX * sine + centerLocalY * cosine
-    observation.bbox = [
-      Math.max(0, Math.min(1 - width, centerX - width / 2)),
-      Math.max(0, Math.min(1 - height, centerY - height / 2)),
-      width,
-      height,
-    ]
+    const nextBbox = resizeRotatedBox({
+      box: origin as [number, number, number, number],
+      direction,
+      localDeltaX: localX,
+      localDeltaY: localY,
+      rotation: Number(observation.rotation || 0),
+      minWidth: 0.02,
+      minHeight: 0.02,
+      centerBounds: { width: 1, height: 1 },
+      coordinateScale: {
+        x: Number(analysis.value?.canvas.width || 1),
+        y: Number(analysis.value?.canvas.height || 1),
+      },
+    })
+    if (!changed && nextBbox.some((value, index) => value !== observation.bbox[index])) {
+      checkpoint()
+      changed = true
+    }
+    if (!changed) return
+    observation.bbox = nextBbox
+    inferWritingMode(observation)
   }
   const end = () => {
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', end)
-    saveAnalysis()
+    if (changed) saveAnalysis()
   }
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', end)
@@ -553,6 +944,7 @@ function startRotate(event: PointerEvent, observation: PosterObservation) {
     event.clientX - centerX,
   ) * 180 / Math.PI
   const initialRotation = Number(observation.rotation || 0)
+  let changed = false
   const move = (next: PointerEvent) => {
     const angle = Math.atan2(
       next.clientY - centerY,
@@ -561,12 +953,17 @@ function startRotate(event: PointerEvent, observation: PosterObservation) {
     let rotation = initialRotation + angle - startAngle
     if (next.shiftKey) rotation = Math.round(rotation / 15) * 15
     rotation = ((rotation + 180) % 360 + 360) % 360 - 180
-    observation.rotation = Math.round(rotation * 10) / 10
+    const nextRotation = Math.round(rotation * 10) / 10
+    if (!changed && nextRotation !== initialRotation) {
+      checkpoint()
+      changed = true
+    }
+    if (changed) observation.rotation = nextRotation
   }
   const end = () => {
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', end)
-    saveAnalysis()
+    if (changed) saveAnalysis()
   }
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', end)
@@ -581,21 +978,59 @@ function startLayerDrag(event: DragEvent, id: string) {
   }
 }
 
+function onKeydown(event: KeyboardEvent) {
+  const target = event.target
+  if (target instanceof HTMLElement && target.matches('input, textarea, select, [contenteditable="true"]')) return
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (selected.value) {
+      event.preventDefault()
+      deleteObservation(selected.value.id)
+    }
+    return
+  }
+  if (!(event.ctrlKey || event.metaKey)) return
+  const key = event.key.toLowerCase()
+  if (key === 'z') {
+    event.preventDefault()
+    if (event.shiftKey) redo()
+    else undo()
+    return
+  }
+  if (key === 'y') {
+    event.preventDefault()
+    redo()
+    return
+  }
+  if (key === 'c') {
+    if (!selected.value) return
+    event.preventDefault()
+    copyLayer(selected.value)
+    return
+  }
+  if (key !== 'v' || !analysis.value) return
+  const pasted = pasteLayer<PosterObservation>('observation')
+  if (!pasted) return
+  event.preventDefault()
+  checkpoint()
+  analysis.value.observations.push(pasted)
+  selectedId.value = pasted.id
+  template.value = null
+  saveAnalysis()
+}
+
 function dropLayer(event: DragEvent, targetId: string) {
   event.preventDefault()
   const sourceId = draggingLayerId.value
   draggingLayerId.value = null
   dragOverLayerId.value = null
   if (!sourceId || sourceId === targetId || !analysis.value) return
+  checkpoint()
   const layers = [...orderedObservations.value]
   const sourceIndex = layers.findIndex((item) => item.id === sourceId)
   const [moved] = layers.splice(sourceIndex, 1)
   const targetIndex = layers.findIndex((item) => item.id === targetId)
   layers.splice(targetIndex, 0, moved)
-  layers.forEach((item, index) => {
-    item.zIndex = layers.length - index
-  })
-  saveAnalysis()
+  applyObservationOrder(layers)
 }
 
 async function compileTemplate() {
@@ -619,10 +1054,12 @@ async function compileTemplate() {
 }
 
 onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
   restoreAnalysis()
   loadTemplateLibrary()
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
   if (localPreview.value.startsWith('blob:')) URL.revokeObjectURL(localPreview.value)
 })
 </script>
@@ -720,50 +1157,88 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-if="analysis" class="border border-warm-300 bg-paper p-4">
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between gap-2">
             <h2 class="font-display text-xl">图层</h2>
-            <span class="text-[10px] text-ink-faint">{{ orderedObservations.length }} 个</span>
-          </div>
-          <p class="mt-1 text-[10px] text-ink-faint">拖动调整前后层级</p>
-          <div class="mt-3 grid grid-cols-2 gap-2">
-            <button class="btn-rect justify-center px-2 py-1 text-[11px]" @click="addObservation('text')">
-              + 文字框
-            </button>
-            <button class="btn-rect justify-center px-2 py-1 text-[11px]" @click="addObservation('image')">
-              + 图片框
-            </button>
-          </div>
-          <div class="mt-3 max-h-[420px] space-y-1 overflow-auto">
-            <div
-              v-for="observation in orderedObservations"
-              :key="observation.id"
-              draggable="true"
-              role="button"
-              tabindex="0"
-              class="flex w-full cursor-grab items-center gap-2 border px-2 py-2 text-left text-xs active:cursor-grabbing"
-              :class="[
-                selectedId === observation.id ? 'border-ink bg-warm-100' : 'border-warm-300',
-                dragOverLayerId === observation.id ? 'border-t-2 border-t-sage' : '',
-              ]"
-              @click="selectObservation(observation.id)"
-              @keydown.enter="selectObservation(observation.id)"
-              @dragstart="startLayerDrag($event, observation.id)"
-              @dragover.prevent="dragOverLayerId = observation.id"
-              @drop="dropLayer($event, observation.id)"
-              @dragend="draggingLayerId = null; dragOverLayerId = null"
-            >
-              <span class="text-ink-faint">⋮⋮</span>
-              <span class="min-w-0 flex-1 truncate">{{ roleLabel(observation.roleCandidate) }}</span>
-              <span class="font-mono text-[9px] text-ink-faint">z{{ observation.zIndex }}</span>
+            <div class="flex items-center gap-1.5">
               <button
-                type="button"
-                class="shrink-0 border border-red-200 px-2 py-1 text-[10px] text-red-700 hover:border-red-500 hover:bg-red-50"
-                :aria-label="`删除${roleLabel(observation.roleCandidate)}图层`"
-                @click.stop="deleteObservation(observation.id)"
-                @pointerdown.stop
-              >删除</button>
+                class="btn-rect px-2 py-1 text-[10px] disabled:opacity-35"
+                :disabled="!history.length"
+                @click="undo"
+              >撤销</button>
+              <button
+                class="btn-rect px-2 py-1 text-[10px] disabled:opacity-35"
+                :disabled="!future.length"
+                @click="redo"
+              >重做</button>
+              <button class="px-1 text-xs text-ink-faint" @click="layersOpen = !layersOpen">
+                {{ layersOpen ? '收起' : '展开' }} · {{ orderedObservations.length }}
+              </button>
             </div>
           </div>
+          <template v-if="layersOpen">
+            <p class="mt-1 text-[10px] text-ink-faint">拖动调整层级 · Ctrl+C / Ctrl+V 复制 · Delete 删除</p>
+            <div class="mt-3 grid grid-cols-3 gap-2">
+              <button
+                class="btn-rect justify-center px-2 py-1 text-[11px]"
+                @click="addObservation('text')"
+              >+ 文字</button>
+              <button
+                class="btn-rect justify-center px-2 py-1 text-[11px]"
+                @click="addObservation('image')"
+              >+ 图片</button>
+              <button
+                class="btn-rect justify-center px-2 py-1 text-[11px]"
+                @click="addObservation('shape')"
+              >+ 色块</button>
+            </div>
+            <div class="mt-3 max-h-[420px] space-y-1 overflow-auto">
+              <div
+                v-for="(observation, index) in orderedObservations"
+                :key="observation.id"
+                draggable="true"
+                role="button"
+                tabindex="0"
+                class="flex w-full cursor-grab items-center gap-1.5 border px-2 py-2 text-left text-xs active:cursor-grabbing"
+                :class="[
+                  selectedId === observation.id ? 'border-ink bg-warm-100' : 'border-warm-300',
+                  dragOverLayerId === observation.id ? 'border-t-2 border-t-sage' : '',
+                ]"
+                @click="selectObservation(observation.id)"
+                @keydown.enter="selectObservation(observation.id)"
+                @dragstart="startLayerDrag($event, observation.id)"
+                @dragover.prevent="dragOverLayerId = observation.id"
+                @drop="dropLayer($event, observation.id)"
+                @dragend="draggingLayerId = null; dragOverLayerId = null"
+              >
+                <span class="text-ink-faint">⋮⋮</span>
+                <span class="min-w-0 flex-1 truncate">{{ roleLabel(observation.roleCandidate) }}</span>
+                <span class="font-mono text-[9px] text-ink-faint">z{{ observation.zIndex }}</span>
+                <button
+                  type="button"
+                  class="h-6 w-5 border border-current/20 text-[10px] disabled:opacity-25"
+                  :disabled="index === 0"
+                  title="上移一层"
+                  @click.stop="moveObservation(observation.id, -1)"
+                  @pointerdown.stop
+                >↑</button>
+                <button
+                  type="button"
+                  class="h-6 w-5 border border-current/20 text-[10px] disabled:opacity-25"
+                  :disabled="index === orderedObservations.length - 1"
+                  title="下移一层"
+                  @click.stop="moveObservation(observation.id, 1)"
+                  @pointerdown.stop
+                >↓</button>
+                <button
+                  type="button"
+                  class="shrink-0 border border-red-200 px-2 py-1 text-[10px] text-red-700 hover:border-red-500 hover:bg-red-50"
+                  :aria-label="`删除${roleLabel(observation.roleCandidate)}图层`"
+                  @click.stop="deleteObservation(observation.id)"
+                  @pointerdown.stop
+                >删除</button>
+              </div>
+            </div>
+          </template>
           <label class="mt-4 block text-xs text-ink-soft">
             模板名称
             <input v-model="templateName" class="field-input mt-1" maxlength="40" />
@@ -831,7 +1306,13 @@ onBeforeUnmount(() => {
       <section class="min-w-0 space-y-4">
         <div v-if="previewUrl" class="overflow-auto border border-warm-300 bg-warm-100 p-3">
           <div ref="posterRef" class="relative mx-auto max-w-[880px] select-none overflow-hidden">
-            <img :src="previewUrl" alt="参考海报" class="block h-auto w-full" draggable="false" />
+            <img
+              :src="previewUrl"
+              alt="参考海报"
+              class="block h-auto w-full"
+              draggable="false"
+              @pointerdown="selectedId = null"
+            />
             <div
               v-for="observation in analysis?.observations || []"
               :key="observation.id"
@@ -846,11 +1327,26 @@ onBeforeUnmount(() => {
                 top: `${observation.bbox[1] * 100}%`,
                 width: `${observation.bbox[2] * 100}%`,
                 height: `${observation.bbox[3] * 100}%`,
+                zIndex: selectedId === observation.id
+                  ? 100000
+                  : Number(observation.zIndex || 1),
                 transform: `rotate(${observation.rotation || 0}deg)`,
                 transformOrigin: 'center',
               }"
-              @pointerdown="startMove($event, observation)"
+              @pointerdown="beginObservationInteraction($event, observation)"
             >
+              <img
+                v-if="observation.type === 'image' && observation.assetId"
+                :src="assetUrl(observation.assetId)"
+                alt=""
+                class="pointer-events-none absolute max-w-none"
+                :style="{
+                  ...observationImageCropStyle(observation),
+                  transform: `${observation.flipX ? 'scaleX(-1)' : ''} ${observation.flipY ? 'scaleY(-1)' : ''}`.trim() || undefined,
+                  filter: observation.blur ? `blur(${Number(observation.blur)}px)` : undefined,
+                }"
+                draggable="false"
+              />
               <span class="pointer-events-none absolute left-0 top-0 max-w-full truncate bg-ink px-1 py-0.5 text-[9px] text-paper">
                 {{ roleLabel(observation.roleCandidate) }} · 识别置信度 {{ Math.round((observation.confidence || 0) * 100) }}%
               </span>
@@ -873,6 +1369,14 @@ onBeforeUnmount(() => {
                 >↻</button>
               </template>
             </div>
+            <div
+              v-for="(guide, index) in guides"
+              :key="`${guide.axis}-${index}`"
+              class="pointer-events-none absolute z-[99999] bg-sage/90"
+              :style="guide.axis === 'x'
+                ? { left: `${guide.position * 100}%`, top: 0, width: '1px', height: '100%' }
+                : { left: 0, top: `${guide.position * 100}%`, width: '100%', height: '1px' }"
+            ></div>
           </div>
         </div>
         <div v-else class="flex min-h-[520px] items-center justify-center border border-dashed border-warm-300 text-sm text-ink-faint">
@@ -923,6 +1427,26 @@ onBeforeUnmount(() => {
               <h2 class="mt-1 truncate font-display text-xl">{{ roleLabel(selected.roleCandidate) }}</h2>
             </div>
           </div>
+          <div class="mt-4 border border-warm-300 bg-warm-100/50 p-3">
+            <div class="flex items-center justify-between">
+              <p class="font-display text-sm">重叠组分</p>
+              <span class="font-mono text-[10px] text-ink-faint">{{ overlappingObservations.length }}</span>
+            </div>
+            <p v-if="!overlappingObservations.length" class="mt-2 text-[10px] text-ink-faint">
+              当前框没有重叠对象
+            </p>
+            <div v-else class="mt-2 space-y-1">
+              <button
+                v-for="item in overlappingObservations"
+                :key="item.id"
+                class="flex w-full items-center gap-2 border border-warm-300 bg-paper px-2 py-1.5 text-left text-[11px] hover:border-ink"
+                @click="selectObservation(item.id)"
+              >
+                <span class="min-w-0 flex-1 truncate">{{ roleLabel(item.roleCandidate) }}</span>
+                <span class="font-mono text-[9px] text-ink-faint">z{{ item.zIndex }}</span>
+              </button>
+            </div>
+          </div>
           <div class="mt-4 space-y-3">
             <label class="block text-xs text-ink-soft">
               元素类型
@@ -938,16 +1462,77 @@ onBeforeUnmount(() => {
                 <option v-for="role in roleOptions" :key="role.value" :value="role.value">{{ role.label }}</option>
               </select>
             </label>
-            <label v-if="selected.roleCandidate === 'colorBlock'" class="block text-xs text-ink-soft">
+            <label v-if="selected.type === 'image'" class="btn-rect inline-flex cursor-pointer justify-center px-3 py-1.5 text-xs">
+              {{ selected.assetId ? '替换图片素材' : '上传图片素材' }}
+              <input class="hidden" type="file" accept="image/png,image/jpeg,image/webp" @change="uploadObservationImage" />
+            </label>
+            <div v-if="selected.type === 'image' && selected.assetId" class="flex gap-2">
+              <button class="btn-rect flex-1 px-3 py-1.5 text-xs" @click="cropOpen = true">裁剪图片</button>
+              <button v-if="selected.crop" class="px-2 py-1 text-xs text-ink-faint hover:text-ink" @click="restoreObservationImage">恢复完整图片</button>
+            </div>
+            <div v-if="selected.type === 'image'" class="grid grid-cols-3 gap-2">
+              <label class="text-xs text-ink-soft">
+                模糊
+                <input
+                  class="field-input mt-1"
+                  type="number"
+                  min="0"
+                  :value="selected.blur || 0"
+                  @change="updateObservation(selected.id, (item) => item.blur = Number(($event.target as HTMLInputElement).value))"
+                />
+              </label>
+              <label class="flex items-center gap-2 pt-5 text-xs text-ink-soft">
+                <input
+                  type="checkbox"
+                  :checked="!!selected.flipX"
+                  @change="updateObservation(selected.id, (item) => item.flipX = ($event.target as HTMLInputElement).checked)"
+                />
+                水平翻转
+              </label>
+              <label class="flex items-center gap-2 pt-5 text-xs text-ink-soft">
+                <input
+                  type="checkbox"
+                  :checked="!!selected.flipY"
+                  @change="updateObservation(selected.id, (item) => item.flipY = ($event.target as HTMLInputElement).checked)"
+                />
+                垂直翻转
+              </label>
+            </div>
+            <label v-if="selected.type === 'shape'" class="block text-xs text-ink-soft">
               色块颜色
               <input
                 class="mt-1 h-9 w-full"
                 type="color"
-                :value="String(selected.style?.fill || selected.fill || backgroundColor)"
-                @change="updateColorBlockFill(selected.id, ($event.target as HTMLInputElement).value)"
+                :value="String(selected.style?.fill || selected.fill || productReferenceColor)"
+                @input="updateColorBlockFill(selected.id, ($event.target as HTMLInputElement).value)"
               />
             </label>
-            <label v-if="selected.roleCandidate === 'decoration'" class="block text-xs text-ink-soft">
+            <div v-if="selected.type === 'shape'" class="grid grid-cols-2 gap-2">
+              <label class="text-xs text-ink-soft">
+                圆角
+                <input
+                  class="field-input mt-1"
+                  type="number"
+                  min="0"
+                  :value="Number(selected.style?.radius || 0)"
+                  @change="updateObservation(selected.id, (item) => item.style = { ...(item.style || {}), radius: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </label>
+              <label class="text-xs text-ink-soft">
+                模糊
+                <input
+                  class="field-input mt-1"
+                  type="number"
+                  min="0"
+                  :value="Number(selected.style?.blur || 0)"
+                  @change="updateObservation(selected.id, (item) => item.style = { ...(item.style || {}), blur: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </label>
+            </div>
+            <label
+              v-if="['decoration', 'geometricPattern', 'productSupport'].includes(String(selected.roleCandidate))"
+              class="block text-xs text-ink-soft"
+            >
               装饰主次
               <select
                 class="field-input mt-1"
@@ -963,7 +1548,7 @@ onBeforeUnmount(() => {
               <textarea
                 class="field-textarea mt-1 min-h-20 border border-warm-300 p-2"
                 :value="selected.text"
-                @change="updateText(selected.id, ($event.target as HTMLTextAreaElement).value)"
+                @input="updateText(selected.id, ($event.target as HTMLTextAreaElement).value)"
               ></textarea>
             </label>
             <div class="grid grid-cols-2 gap-2">
@@ -1036,7 +1621,7 @@ onBeforeUnmount(() => {
                 <div class="mt-2 grid grid-cols-2 gap-2">
                   <label class="text-xs text-ink-soft">
                     颜色
-                    <input class="mt-1 h-9 w-full" type="color" :value="String(selected.style?.color || '#222222')" @change="updateStyle(selected.id, 'color', ($event.target as HTMLInputElement).value)" />
+                    <input class="mt-1 h-9 w-full" type="color" :value="String(selected.style?.color || '#222222')" @input="updateStyle(selected.id, 'color', ($event.target as HTMLInputElement).value)" />
                   </label>
                   <label class="text-xs text-ink-soft">
                     对齐
@@ -1054,6 +1639,24 @@ onBeforeUnmount(() => {
                     <option value="vertical">中文竖排</option>
                   </select>
                 </label>
+                <div class="mt-2 grid grid-cols-2 gap-2">
+                  <label class="text-xs text-ink-soft">
+                    行高
+                    <input class="field-input mt-1" type="number" min="0" :value="Number(selected.style?.lineHeight || selected.style?.fontSize || 40)" @change="updateStyle(selected.id, 'lineHeight', ($event.target as HTMLInputElement).value)" />
+                  </label>
+                  <label class="text-xs text-ink-soft">
+                    字间距
+                    <input class="field-input mt-1" type="number" step="0.5" :value="Number(selected.style?.letterSpacing || 0)" @change="updateStyle(selected.id, 'letterSpacing', ($event.target as HTMLInputElement).value)" />
+                  </label>
+                </div>
+                <label class="mt-2 block text-xs text-ink-soft">
+                  垂直对齐
+                  <select class="field-input mt-1" :value="String(selected.style?.verticalAlign || 'top')" @change="updateStyle(selected.id, 'verticalAlign', ($event.target as HTMLSelectElement).value)">
+                    <option value="top">顶部</option>
+                    <option value="middle">居中</option>
+                    <option value="bottom">底部</option>
+                  </select>
+                </label>
               </div>
             </template>
 
@@ -1063,5 +1666,13 @@ onBeforeUnmount(() => {
         <p v-else class="text-sm text-ink-faint">点击海报中的框或左侧图层进行编辑。</p>
       </aside>
     </main>
+    <ImageCropDialog
+      v-if="selected?.type === 'image' && selected.assetId"
+      :open="cropOpen"
+      :src="assetUrl(selected.assetId)"
+      :crop="selected.crop"
+      @close="cropOpen = false"
+      @apply="applyObservationCrop"
+    />
   </div>
 </template>

@@ -131,6 +131,7 @@ def choose_title_font_group(
 def inferred_style_traits(
     style: dict[str, Any],
     product_title: str,
+    reference_font_id: str = "",
 ) -> list[str]:
     """Extract a small, deterministic style vector for typography ranking."""
     semantic = _semantic_text(style, product_title)
@@ -138,7 +139,11 @@ def inferred_style_traits(
     for trait, keywords in TRAIT_KEYWORDS.items():
         if any(keyword.lower() in semantic for keyword in keywords):
             traits.add(trait)
-    group, _, _ = choose_title_font_group(style, product_title)
+    group, _, _ = choose_title_font_group(
+        style,
+        product_title,
+        reference_font_id,
+    )
     traits.add(group)
     return sorted(traits)
 
@@ -147,10 +152,15 @@ def score_title_font(
     font_id: str,
     style: dict[str, Any],
     product_title: str,
+    reference_font_id: str = "",
 ) -> dict[str, Any]:
     """Score font style independently from its eventual rendered size."""
-    group, candidates, _ = choose_title_font_group(style, product_title)
-    traits = inferred_style_traits(style, product_title)
+    group, candidates, _ = choose_title_font_group(
+        style,
+        product_title,
+        reference_font_id,
+    )
+    traits = inferred_style_traits(style, product_title, reference_font_id)
     wanted = set(traits)
     font_traits = set(FONT_STYLE_TRAITS.get(font_id, ()))
     matched = sorted(wanted & font_traits)

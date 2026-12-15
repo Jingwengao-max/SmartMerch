@@ -119,12 +119,24 @@ def _request(path: Path, template: dict[str, Any], user_text: str) -> dict[str, 
 
 def generate_template_copy(path: Path, template: dict[str, Any],
                            context: dict[str, Any]) -> dict[str, Any]:
-    return _request(
+    result = _request(
         path,
         template,
         "为模板生成三组文案。用户已有内容：\n"
         + json.dumps(context, ensure_ascii=False),
     )
+    if any(str(field.get("key")) == "logo" for field in _fields(template)):
+        fallback = str(
+            context.get("logo")
+            or context.get("brand")
+            or context.get("title")
+            or context.get("productName")
+            or "BRAND"
+        ).strip()[:24]
+        for option in result.get("copywriting", []):
+            if isinstance(option, dict) and not str(option.get("logo", "")).strip():
+                option["logo"] = fallback
+    return result
 
 
 def refine_template_copy(path: Path, template: dict[str, Any],
