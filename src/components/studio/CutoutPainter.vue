@@ -24,6 +24,7 @@ const viewMode = ref<ViewMode>('cutout')
 const brushSize = ref(36)
 const loading = ref(false)
 const loadError = ref('')
+const canUndo = ref(false)
 
 let keepCanvas: HTMLCanvasElement | null = null
 let eraseCanvas: HTMLCanvasElement | null = null
@@ -32,6 +33,7 @@ let restoredCanvas: HTMLCanvasElement | null = null
 let lastPoint: { x: number; y: number } | null = null
 let painting = false
 let previewFrame: number | null = null
+let lastSnapshot: { keep: ImageData; erase: ImageData } | null = null
 
 const brushLabel = computed(() => brushMode.value === 'keep' ? '补回' : '擦除')
 
@@ -47,6 +49,24 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 
 function maskContext(canvas: HTMLCanvasElement | null) {
   return canvas?.getContext('2d', { willReadFrequently: true }) ?? null
+}
+
+function captureMasks() {
+  const keepContext = maskContext(keepCanvas)
+  const eraseContext = maskContext(eraseCanvas)
+  if (!keepCanvas || !eraseCanvas || !keepContext || !eraseContext) return null
+  return {
+    keep: keepContext.getImageData(0, 0, keepCanvas.width, keepCanvas.height),
+    erase: eraseContext.getImageData(0, 0, eraseCanvas.width, eraseCanvas.height),
+  }
+}
+
+function restoreMasks(snapshot: { keep: ImageData; erase: ImageData }) {
+  const keepContext = maskContext(keepCanvas)
+  const eraseContext = maskContext(eraseCanvas)
+  if (!keepCanvas || !eraseCanvas || !keepContext || !eraseContext) return
+  keepContext.putImageData(snapshot.keep, 0, 0)
+  eraseContext.putImageData(snapshot.erase, 0, 0)
 }
 
 function clearMask(canvas: HTMLCanvasElement | null) {
@@ -150,6 +170,8 @@ async function prepare() {
     cutoutImage.value = cutout
     keepCanvas = document.createElement('canvas')
     eraseCanvas = document.createElement('canvas')
+    lastSnapshot = null
+    canUndo.value = false
     for (const mask of [keepCanvas, eraseCanvas]) {
       mask.width = original.naturalWidth
       mask.height = original.naturalHeight
@@ -224,6 +246,8 @@ function pointerDown(event: PointerEvent) {
   if (loading.value || props.busy) return
   const point = canvasPoint(event)
   if (!point) return
+  lastSnapshot = captureMasks()
+  canUndo.value = Boolean(lastSnapshot)
   painting = true
   lastPoint = point
   canvasRef.value?.setPointerCapture(event.pointerId)
@@ -246,8 +270,18 @@ function pointerUp() {
 }
 
 function clearMasks() {
+  lastSnapshot = captureMasks()
+  canUndo.value = Boolean(lastSnapshot)
   clearMask(keepCanvas)
   clearMask(eraseCanvas)
+  redraw()
+}
+
+function undoLastStep() {
+  if (!lastSnapshot) return
+  restoreMasks(lastSnapshot)
+  lastSnapshot = null
+  canUndo.value = false
   redraw()
 }
 
@@ -327,6 +361,12 @@ watch([brushMode, viewMode], redraw)
                 :class="viewMode === 'original' ? 'bg-warm-100' : ''"
                 @click="viewMode = viewMode === 'original' ? 'cutout' : 'original'"
               >{{ viewMode === 'original' ? '查看抠图结果' : '查看原图' }}</button>
+              <button
+                class="btn-rect px-3 py-1 text-[10px] disabled:cursor-not-allowed disabled:opacity-35"
+                :disabled="!canUndo"
+                title="撤销最近一次涂抹或清空操作"
+                @click="undoLastStep"
+              >撤销上一步</button>
               <button class="btn-rect px-3 py-1 text-[10px]" @click="clearMasks">清空涂抹</button>
             </div>
           </div>
