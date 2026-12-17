@@ -60,6 +60,18 @@ def soften_alpha_edges(image: Image.Image, radius: float = 0.3) -> Image.Image:
     return rgba
 
 
+def harden_alpha(image: Image.Image, threshold: int = 1) -> Image.Image:
+    """Make the final alpha strictly binary: transparent or fully opaque."""
+    rgba = image.convert("RGBA")
+    cutoff = max(1, min(255, int(threshold)))
+    rgba.putalpha(
+        rgba.getchannel("A").point(
+            lambda value: 255 if value >= cutoff else 0
+        )
+    )
+    return rgba
+
+
 def refine_cutout_with_masks(
     source: Image.Image,
     automatic: Image.Image,
@@ -85,7 +97,7 @@ def refine_cutout_with_masks(
     alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
-    return soften_alpha_edges(result, 0.25)
+    return harden_alpha(soften_alpha_edges(result, 0.25))
 
 
 def refine_cutout_with_model_masks(
@@ -133,7 +145,7 @@ def refine_cutout_with_model_masks(
     alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
-    return soften_alpha_edges(result, 0.25)
+    return harden_alpha(soften_alpha_edges(result, 0.25))
 
 
 def save_cutout_variants(
@@ -142,7 +154,7 @@ def save_cutout_variants(
     cropped_target: Path,
 ) -> Image.Image:
     """Save one full-size editor image and one tightly cropped generation image."""
-    rgba = image.convert("RGBA")
+    rgba = harden_alpha(image)
     bounds = rgba.getchannel("A").getbbox()
     if not bounds:
         raise ValueError("涂抹后没有保留任何可见主体。")

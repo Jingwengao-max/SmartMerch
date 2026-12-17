@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from cutout_refinement import harden_alpha
 from main import cutout
 
 
@@ -19,7 +20,7 @@ def prepare_product(
 ) -> Image.Image:
     if precut:
         with Image.open(source) as opened:
-            product = opened.convert("RGBA")
+            product = harden_alpha(opened.convert("RGBA"))
         bounds = product.getchannel("A").getbbox()
         if not bounds:
             raise ValueError("透明商品图没有可见主体。")
@@ -39,7 +40,7 @@ def prepare_product(
                 if not filecmp.cmp(source, previous_source, shallow=False):
                     continue
                 with Image.open(prepared) as opened:
-                    product = opened.convert("RGBA")
+                    product = harden_alpha(opened.convert("RGBA"))
             except OSError:
                 continue
             product.save(target)

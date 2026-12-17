@@ -19,6 +19,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from cutout_refinement import (
     alpha_profile,
+    harden_alpha,
     matting_mode,
     needs_alpha_refinement,
     soften_alpha_edges as _soften_alpha_edges,
@@ -272,13 +273,14 @@ def cutout(source, target, alpha_target=None):
     bounds = image.getchannel("A").getbbox()
     if not bounds:
         raise RuntimeError("未识别到商品主体，请换一张主体清晰的图片。")
+    if removed_background:
+        image = _soften_alpha_edges(image)
+    image = harden_alpha(image)
     if alpha_target is not None:
         target_alpha = Path(alpha_target)
         target_alpha.parent.mkdir(parents=True, exist_ok=True)
         image.save(target_alpha)
     image = image.crop(bounds)
-    if removed_background:
-        image = _soften_alpha_edges(image)
     target.parent.mkdir(parents=True, exist_ok=True)
     image.save(target)
     return image

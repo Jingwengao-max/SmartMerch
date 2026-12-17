@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw
 
 from cutout_refinement import (
     alpha_profile,
+    harden_alpha,
     matting_mode,
     needs_alpha_refinement,
     refine_cutout_with_masks,
@@ -51,6 +52,21 @@ class CutoutRefinementTests(unittest.TestCase):
         self.assertGreater(profile["visiblePixels"], 0)
         self.assertIn("visibleBorderRatio", profile)
 
+    def test_final_alpha_is_strictly_binary(self):
+        image = Image.new("RGBA", (4, 1), (0, 0, 0, 0))
+        pixels = image.load()
+        pixels[0, 0] = (10, 20, 30, 0)
+        pixels[1, 0] = (10, 20, 30, 1)
+        pixels[2, 0] = (10, 20, 30, 150)
+        pixels[3, 0] = (10, 20, 30, 255)
+
+        result = harden_alpha(image)
+
+        self.assertEqual(
+            [result.getpixel((x, 0))[3] for x in range(4)],
+            [0, 255, 255, 255],
+        )
+
     def test_manual_keep_brush_recovers_missing_translucent_area(self):
         source = Image.new("RGBA", (100, 100), (180, 90, 70, 150))
         automatic = Image.new("RGBA", (100, 100), (180, 90, 70, 0))
@@ -73,7 +89,7 @@ class CutoutRefinementTests(unittest.TestCase):
             segment,
             feather_radius=0,
         )
-        self.assertEqual(refined.getpixel((75, 50))[3], 150)
+        self.assertEqual(refined.getpixel((75, 50))[3], 255)
         self.assertEqual(refined.getpixel((25, 50))[3], 0)
         self.assertEqual(len(calls), 1)
         self.assertNotEqual(calls[0], source.size)

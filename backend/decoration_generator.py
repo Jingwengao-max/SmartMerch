@@ -18,6 +18,7 @@ from PIL import Image
 
 from ai_copywriter import _data_url, _extract_json, configured as ai_configured
 from cutout_refinement import (
+    harden_alpha,
     matting_mode,
     needs_alpha_refinement,
     soften_alpha_edges as _soften_alpha_edges,
@@ -308,6 +309,7 @@ def _prepare_image(
     request_width, request_height = _request_size(slot)
     target_edge = max(request_width, request_height)
     cutout.thumbnail((target_edge, target_edge), Image.Resampling.LANCZOS)
+    cutout = harden_alpha(cutout)
     if max(cutout.width, cutout.height) < 96:
         if diagnostics is not None:
             diagnostics["reason"] = "主体裁剪后长边不足 96 像素"
