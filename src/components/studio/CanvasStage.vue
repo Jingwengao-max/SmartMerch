@@ -158,7 +158,9 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
         </div>
         <figure v-else>
           <div class="flex justify-center border border-warm-300">
-            <img :src="state.image" alt="商品" class="block max-h-96 max-w-full object-contain" />
+            <div class="cutout-checkerboard flex justify-center">
+              <img :src="state.image" alt="商品" class="block max-h-96 max-w-full object-contain" />
+            </div>
           </div>
           <figcaption class="mt-3 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.18em]">
             <span class="flex items-center gap-3">
@@ -166,9 +168,9 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
               <button
                 v-if="state.jobId"
                 type="button"
-                class="border-b border-ink/40 pb-0.5 normal-case tracking-normal text-ink-soft hover:border-ink hover:text-ink"
+                class="btn-rect px-3 py-1 text-xs"
                 @click="painterOpen = true"
-              >{{ state.cutoutManuallyRefined ? '继续修整抠图' : '手动修整抠图' }}</button>
+              >{{ state.cutoutManuallyRefined ? '继续局部涂抹' : '局部涂抹：擦除 / 补回' }}</button>
             </span>
             <span class="text-ink-faint">{{ state.imageName }}</span>
           </figcaption>
@@ -234,6 +236,18 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
 </template>
 
 <style scoped>
+.cutout-checkerboard {
+  width: 100%;
+  background-color: #eef1f4;
+  background-image:
+    linear-gradient(45deg, #cbd2d9 25%, transparent 25%),
+    linear-gradient(-45deg, #cbd2d9 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #cbd2d9 75%),
+    linear-gradient(-45deg, transparent 75%, #cbd2d9 75%);
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+  background-size: 20px 20px;
+}
+
 @keyframes poster-breathe {
   0%, 100% {
     transform: scale(0.985);

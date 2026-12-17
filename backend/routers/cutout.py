@@ -11,9 +11,9 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, 
 from PIL import Image
 
 from cloud_persistence import save_job
-from cutout_refinement import refine_cutout_with_model_masks, save_cutout_variants
+from cutout_refinement import refine_cutout_with_masks, save_cutout_variants
 from layout_engine import extract_product_features
-from main import cutout, segment_product
+from main import cutout
 from services.asset_access import create_job, require_job
 from services.job_concurrency import limit_image_jobs
 
@@ -103,12 +103,11 @@ def create_cutout_router(
                     Image.open(alpha_path) as opened_auto, \
                     Image.open(io.BytesIO(keep_mask.file.read())) as opened_keep, \
                     Image.open(io.BytesIO(erase_mask.file.read())) as opened_erase:
-                refined = refine_cutout_with_model_masks(
+                refined = refine_cutout_with_masks(
                     opened_source.copy(),
                     opened_auto.copy(),
                     opened_keep.copy(),
                     opened_erase.copy(),
-                    segment_product,
                     feather_radius=max(1.0, min(opened_source.size) * 0.0015),
                 )
             output = job_dir / "product_cutout_manual.png"

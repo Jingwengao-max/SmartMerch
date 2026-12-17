@@ -78,6 +78,30 @@ class CutoutRefinementTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertNotEqual(calls[0], source.size)
 
+    def test_local_masks_edit_current_cutout_without_reidentifying(self):
+        source = Image.new("RGBA", (100, 100), (180, 90, 70, 255))
+        automatic = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+        ImageDraw.Draw(automatic).rectangle(
+            (50, 0, 99, 99),
+            fill=(30, 110, 190, 255),
+        )
+        keep = Image.new("L", (100, 100), 0)
+        erase = Image.new("L", (100, 100), 0)
+        ImageDraw.Draw(keep).rectangle((0, 0, 49, 99), fill=255)
+        ImageDraw.Draw(erase).rectangle((70, 40, 80, 60), fill=255)
+
+        refined = refine_cutout_with_masks(
+            source,
+            automatic,
+            keep,
+            erase,
+            feather_radius=0,
+        )
+
+        self.assertEqual(refined.getpixel((25, 50)), (180, 90, 70, 255))
+        self.assertEqual(refined.getpixel((55, 50)), (30, 110, 190, 255))
+        self.assertEqual(refined.getpixel((75, 50))[3], 0)
+
     def test_manual_erase_brush_removes_residual_area(self):
         source = Image.new("RGBA", (100, 100), (180, 90, 70, 255))
         automatic = source.copy()

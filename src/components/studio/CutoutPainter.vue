@@ -27,10 +27,12 @@ const loadError = ref('')
 
 let keepCanvas: HTMLCanvasElement | null = null
 let eraseCanvas: HTMLCanvasElement | null = null
+let resultCanvas: HTMLCanvasElement | null = null
+let restoredCanvas: HTMLCanvasElement | null = null
 let lastPoint: { x: number; y: number } | null = null
 let painting = false
+let previewFrame: number | null = null
 
-const brushColor = computed(() => brushMode.value === 'keep' ? '#26a269' : '#d64c3f')
 const brushLabel = computed(() => brushMode.value === 'keep' ? '补回' : '擦除')
 
 function loadImage(url: string): Promise<HTMLImageElement> {
@@ -52,8 +54,7 @@ function clearMask(canvas: HTMLCanvasElement | null) {
   if (!canvas || !context) return
   context.save()
   context.globalCompositeOperation = 'source-over'
-  context.fillStyle = '#000'
-  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.clearRect(0, 0, canvas.width, canvas.height)
   context.restore()
 }
 
@@ -88,6 +89,17 @@ function drawMaskOverlay(
   context.restore()
 }
 
+function offscreenCanvas(
+  canvas: HTMLCanvasElement | null,
+  width: number,
+  height: number,
+) {
+  const target = canvas ?? document.createElement('canvas')
+  target.width = width
+  target.height = height
+  return target
+}
+
 function redraw() {
   const canvas = canvasRef.value
   const original = originalImage.value
@@ -98,8 +110,28 @@ function redraw() {
   if (viewMode.value === 'original') {
     context.drawImage(original, 0, 0)
   } else {
+    resultCanvas = offscreenCanvas(resultCanvas, canvas.width, canvas.height)
+    const resultContext = resultCanvas.getContext('2d')
+    if (!resultContext) return
+    resultContext.drawImage(cutout, 0, 0)
+    if (keepCanvas) {
+      restoredCanvas = offscreenCanvas(restoredCanvas, canvas.width, canvas.height)
+      const restoredContext = restoredCanvas.getContext('2d')
+      if (restoredContext) {
+        restoredContext.drawImage(original, 0, 0)
+        restoredContext.globalCompositeOperation = 'destination-in'
+        restoredContext.drawImage(keepCanvas, 0, 0)
+        resultContext.drawImage(restoredCanvas, 0, 0)
+      }
+    }
+    if (eraseCanvas) {
+      resultContext.save()
+      resultContext.globalCompositeOperation = 'destination-out'
+      resultContext.drawImage(eraseCanvas, 0, 0)
+      resultContext.restore()
+    }
     drawCheckerboard(context, canvas.width, canvas.height)
-    context.drawImage(cutout, 0, 0)
+    context.drawImage(resultCanvas, 0, 0)
   }
   drawMaskOverlay(context, eraseCanvas, '#d64c3f')
   drawMaskOverlay(context, keepCanvas, '#26a269')
@@ -152,8 +184,7 @@ function paintSegment(from: { x: number; y: number } | null, to: { x: number; y:
   const inactive = brushMode.value === 'keep' ? eraseCanvas : keepCanvas
   const activeContext = maskContext(active)
   const inactiveContext = maskContext(inactive)
-  const viewContext = canvasRef.value?.getContext('2d')
-  if (!activeContext || !inactiveContext || !viewContext) return
+  if (!activeContext || !inactiveContext) return
 
   for (const [context, operation] of [
     [activeContext, 'source-over'],
@@ -178,25 +209,15 @@ function paintSegment(from: { x: number; y: number } | null, to: { x: number; y:
     }
     context.restore()
   }
+  schedulePreview()
+}
 
-  viewContext.save()
-  viewContext.globalAlpha = 0.34
-  viewContext.strokeStyle = brushColor.value
-  viewContext.fillStyle = brushColor.value
-  viewContext.lineCap = 'round'
-  viewContext.lineJoin = 'round'
-  viewContext.lineWidth = brushSize.value
-  viewContext.beginPath()
-  if (from) viewContext.moveTo(from.x, from.y)
-  else viewContext.moveTo(to.x, to.y)
-  viewContext.lineTo(to.x, to.y)
-  viewContext.stroke()
-  if (!from) {
-    viewContext.beginPath()
-    viewContext.arc(to.x, to.y, brushSize.value / 2, 0, Math.PI * 2)
-    viewContext.fill()
-  }
-  viewContext.restore()
+function schedulePreview() {
+  if (previewFrame !== null) return
+  previewFrame = window.requestAnimationFrame(() => {
+    previewFrame = null
+    redraw()
+  })
 }
 
 function pointerDown(event: PointerEvent) {
@@ -276,8 +297,8 @@ watch([brushMode, viewMode], redraw)
               <p class="font-mono text-[10px] tracking-[0.16em] text-ink-faint">MANUAL CUTOUT</p>
               <h2 class="font-display text-2xl">手动修整抠图范围</h2>
               <p class="mt-1 text-xs text-ink-soft">
-                绿色标记希望保留的范围，红色标记需要擦除的区域。应用后会在涂抹范围附近
-                重新调用抠图模型，笔刷本身不会直接充当透明蒙版。
+                绿色表示从原图补回该区域，红色表示从当前抠图结果中擦除。
+                应用后直接更新当前透明图，不会重新识别整件商品。
               </p>
             </div>
             <button class="text-sm text-ink-faint hover:text-ink" @click="emit('close')">关闭</button>
@@ -328,7 +349,7 @@ watch([brushMode, viewMode], redraw)
 
           <footer class="flex items-center justify-between gap-3 border-t border-warm-300 px-5 py-4">
             <p class="text-xs text-ink-faint">
-              当前工具：{{ brushLabel }}。可多次涂改，提交前不会覆盖自动抠图。
+              当前工具：{{ brushLabel }}。棋盘格表示当前透明区域，可多次涂改，提交前不会覆盖当前抠图。
             </p>
             <div class="flex gap-2">
               <button class="btn-rect px-4 py-2 text-xs" :disabled="busy" @click="emit('close')">取消</button>
