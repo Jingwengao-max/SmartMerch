@@ -15,6 +15,7 @@ from cutout_refinement import (
     refine_cutout_with_model_masks,
     save_cutout_variants,
     soften_alpha_edges,
+    smooth_binary_alpha,
 )
 
 
@@ -66,6 +67,23 @@ class CutoutRefinementTests(unittest.TestCase):
             [result.getpixel((x, 0))[3] for x in range(4)],
             [0, 255, 255, 255],
         )
+
+    def test_smoothing_rounds_edges_and_closes_tiny_pinholes(self):
+        image = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((20, 20, 79, 79), fill=(120, 80, 70, 255))
+        draw.rectangle((48, 48, 51, 51), fill=(0, 0, 0, 0))
+        draw.line((49, 12, 50, 19), fill=(120, 80, 70, 255), width=1)
+
+        result = smooth_binary_alpha(image, 2.0)
+
+        values = {
+            value
+            for _, value in result.getchannel("A").getcolors(maxcolors=10000)
+        }
+        self.assertEqual(values, {0, 255})
+        self.assertEqual(result.getpixel((49, 49))[3], 255)
+        self.assertEqual(result.getpixel((49, 14))[3], 0)
 
     def test_manual_keep_brush_recovers_missing_translucent_area(self):
         source = Image.new("RGBA", (100, 100), (180, 90, 70, 150))

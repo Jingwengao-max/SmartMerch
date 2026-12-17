@@ -72,6 +72,31 @@ def harden_alpha(image: Image.Image, threshold: int = 1) -> Image.Image:
     return rgba
 
 
+def smooth_binary_alpha(image: Image.Image, radius: float = 1.5) -> Image.Image:
+    """Round binary cutout edges and close tiny pinholes while keeping 0/255."""
+    import numpy as np
+    from scipy import ndimage
+
+    rgba = harden_alpha(image)
+    alpha = np.asarray(rgba.getchannel("A"), dtype=np.uint8) > 0
+    if not np.any(alpha):
+        return rgba
+    pixel_radius = max(2, min(4, round(float(radius))))
+    yy, xx = np.ogrid[
+        -pixel_radius:pixel_radius + 1,
+        -pixel_radius:pixel_radius + 1,
+    ]
+    structure = (xx * xx + yy * yy) <= pixel_radius * pixel_radius
+    # Closing fills small pits/pinholes; opening trims one-pixel burrs.
+    alpha = ndimage.binary_closing(alpha, structure=structure)
+    alpha = ndimage.binary_opening(alpha, structure=structure)
+    mask = Image.fromarray(np.where(alpha, 255, 0).astype(np.uint8), "L")
+    smoothed = mask.filter(ImageFilter.GaussianBlur(float(radius)))
+    binary = smoothed.point(lambda value: 255 if value >= 128 else 0)
+    rgba.putalpha(binary)
+    return rgba
+
+
 def refine_cutout_with_masks(
     source: Image.Image,
     automatic: Image.Image,
@@ -97,7 +122,10 @@ def refine_cutout_with_masks(
     alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
-    return harden_alpha(soften_alpha_edges(result, 0.25))
+    return smooth_binary_alpha(
+        result,
+        radius=max(2.0, min(original.size) * 0.0018),
+    )
 
 
 def refine_cutout_with_model_masks(
@@ -145,7 +173,10 @@ def refine_cutout_with_model_masks(
     alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
-    return harden_alpha(soften_alpha_edges(result, 0.25))
+    return smooth_binary_alpha(
+        result,
+        radius=max(2.0, min(original.size) * 0.0018),
+    )
 
 
 def save_cutout_variants(
