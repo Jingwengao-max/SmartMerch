@@ -64,7 +64,6 @@ def create_generation_router(
         style: str = Form("editorial"),
         copy_json: str = Form("", alias="copy"),
         upload_job_id: str = Form("", alias="uploadJobId"),
-        precut: bool = Form(False),
     ):
         suffix = Path(image.filename or "product.png").suffix.lower()
         if suffix not in ALLOWED_IMAGE_SUFFIXES:
@@ -120,7 +119,6 @@ def create_generation_router(
                 product_path,
                 generated_dir,
                 upload_job_id,
-                precut=precut,
             )
             features = extract_product_features(product)
             mean = tuple(features["mean_rgb"])

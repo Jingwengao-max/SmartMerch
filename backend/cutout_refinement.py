@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from PIL import Image, ImageChops, ImageFilter
 
@@ -60,43 +60,6 @@ def soften_alpha_edges(image: Image.Image, radius: float = 0.3) -> Image.Image:
     return rgba
 
 
-def harden_alpha(image: Image.Image, threshold: int = 1) -> Image.Image:
-    """Make the final alpha strictly binary: transparent or fully opaque."""
-    rgba = image.convert("RGBA")
-    cutoff = max(1, min(255, int(threshold)))
-    rgba.putalpha(
-        rgba.getchannel("A").point(
-            lambda value: 255 if value >= cutoff else 0
-        )
-    )
-    return rgba
-
-
-def smooth_binary_alpha(image: Image.Image, radius: float = 1.5) -> Image.Image:
-    """Round binary cutout edges and close tiny pinholes while keeping 0/255."""
-    import numpy as np
-    from scipy import ndimage
-
-    rgba = harden_alpha(image)
-    alpha = np.asarray(rgba.getchannel("A"), dtype=np.uint8) > 0
-    if not np.any(alpha):
-        return rgba
-    pixel_radius = max(2, min(4, round(float(radius))))
-    yy, xx = np.ogrid[
-        -pixel_radius:pixel_radius + 1,
-        -pixel_radius:pixel_radius + 1,
-    ]
-    structure = (xx * xx + yy * yy) <= pixel_radius * pixel_radius
-    # Closing fills small pits/pinholes; opening trims one-pixel burrs.
-    alpha = ndimage.binary_closing(alpha, structure=structure)
-    alpha = ndimage.binary_opening(alpha, structure=structure)
-    mask = Image.fromarray(np.where(alpha, 255, 0).astype(np.uint8), "L")
-    smoothed = mask.filter(ImageFilter.GaussianBlur(float(radius)))
-    binary = smoothed.point(lambda value: 255 if value >= 128 else 0)
-    rgba.putalpha(binary)
-    return rgba
-
-
 def refine_cutout_with_masks(
     source: Image.Image,
     automatic: Image.Image,
@@ -122,61 +85,7 @@ def refine_cutout_with_masks(
     alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
     result = rgb.convert("RGBA")
     result.putalpha(alpha)
-    return smooth_binary_alpha(
-        result,
-        radius=max(2.0, min(original.size) * 0.0018),
-    )
-
-
-def refine_cutout_with_model_masks(
-    source: Image.Image,
-    automatic: Image.Image,
-    keep_mask: Image.Image,
-    erase_mask: Image.Image,
-    segment: Callable[[Image.Image], Image.Image],
-    *,
-    feather_radius: float = 1.2,
-) -> Image.Image:
-    """Re-run segmentation around painted hints, then apply erase constraints."""
-    original = source.convert("RGBA")
-    auto = automatic.convert("RGBA")
-    if auto.size != original.size:
-        auto = auto.resize(original.size, Image.Resampling.LANCZOS)
-    keep = keep_mask.convert("L").resize(original.size, Image.Resampling.LANCZOS)
-    erase = erase_mask.convert("L").resize(original.size, Image.Resampling.LANCZOS)
-    active = ImageChops.lighter(keep, erase)
-    active_box = active.point(lambda value: 255 if value > 8 else 0).getbbox()
-    if active_box is None:
-        return auto
-
-    margin = max(
-        24,
-        round(min(original.size) * 0.12),
-    )
-    left = max(0, active_box[0] - margin)
-    top = max(0, active_box[1] - margin)
-    right = min(original.width, active_box[2] + margin)
-    bottom = min(original.height, active_box[3] + margin)
-    crop_box = (left, top, right, bottom)
-    guided_crop = segment(original.crop(crop_box)).convert("RGBA")
-    if guided_crop.size != (right - left, bottom - top):
-        guided_crop = guided_crop.resize((right - left, bottom - top), Image.Resampling.LANCZOS)
-
-    guided = Image.new("RGBA", original.size, (0, 0, 0, 0))
-    guided.alpha_composite(guided_crop, (left, top))
-    if feather_radius > 0:
-        keep = keep.filter(ImageFilter.GaussianBlur(feather_radius))
-        erase = erase.filter(ImageFilter.GaussianBlur(feather_radius))
-
-    rgb = Image.composite(guided.convert("RGB"), auto.convert("RGB"), keep)
-    alpha = Image.composite(guided.getchannel("A"), auto.getchannel("A"), keep)
-    alpha = ImageChops.multiply(alpha, ImageChops.invert(erase))
-    result = rgb.convert("RGBA")
-    result.putalpha(alpha)
-    return smooth_binary_alpha(
-        result,
-        radius=max(2.0, min(original.size) * 0.0018),
-    )
+    return soften_alpha_edges(result, 0.25)
 
 
 def save_cutout_variants(
@@ -185,7 +94,7 @@ def save_cutout_variants(
     cropped_target: Path,
 ) -> Image.Image:
     """Save one full-size editor image and one tightly cropped generation image."""
-    rgba = harden_alpha(image)
+    rgba = image.convert("RGBA")
     bounds = rgba.getchannel("A").getbbox()
     if not bounds:
         raise ValueError("涂抹后没有保留任何可见主体。")

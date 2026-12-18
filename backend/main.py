@@ -18,12 +18,9 @@ if sys.version_info >= (3, 14):
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from cutout_refinement import (
-    alpha_profile,
-    harden_alpha,
     matting_mode,
     needs_alpha_refinement,
     soften_alpha_edges as _soften_alpha_edges,
-    smooth_binary_alpha,
 )
 from layout_engine import CANVAS, extract_product_features, fit_text, load_templates, make_candidate
 
@@ -47,12 +44,6 @@ def _needs_background_removal(image: Image.Image) -> bool:
     """Reject transparent margins around an otherwise uncut rectangular image."""
     if image.getchannel("A").getextrema()[0] >= 250:
         return True
-    profile = alpha_profile(image)
-    # A large population of partial-alpha pixels is characteristic of a
-    # deliberate glass / translucent cutout. Running rembg again is both slow
-    # and likely to erase the object's interior.
-    if profile["visiblePixels"] and profile["partialRatio"] >= 0.015:
-        return False
     return _alpha_bbox_coverage(image) > 0.94
 
 
@@ -99,16 +90,14 @@ def _remove_uniform_background(
     image: Image.Image,
     background: tuple[int, int, int],
 ) -> tuple[Image.Image, int]:
-    """Chroma-key a studio backdrop with a gentle near-white transition."""
+    """Chroma-key a studio backdrop and decontaminate semi-transparent edges."""
     rgba = image.convert("RGBA")
     pixels = np.asarray(rgba, dtype=np.uint8).copy()
     rgb = pixels[..., :3].astype(np.int32)
     background_array = np.asarray(background, dtype=np.int32)
     distance = np.sqrt(np.sum((rgb - background_array) ** 2, axis=-1))
     original_alpha = pixels[..., 3].astype(np.float32)
-    # Gentler than the previous 28→80 ramp: only pixels nearly identical to
-    # the backdrop are removed aggressively, while off-white products survive.
-    feather = np.clip((distance - 12.0) / 40.0, 0.0, 1.0)
+    feather = np.clip((distance - 4.0) / 16.0, 0.0, 1.0)
     next_alpha = np.rint(original_alpha * feather)
     alpha_fraction = (next_alpha / 255.0)[..., None]
     source_rgb = pixels[..., :3].astype(np.float32)
@@ -247,11 +236,6 @@ def _run_rembg(image: Image.Image) -> Image.Image:
     return remove_once(alpha_matting=True, post_process_mask=False)
 
 
-def segment_product(image: Image.Image) -> Image.Image:
-    """Run a fresh product segmentation pass without cropping the canvas."""
-    return _run_rembg(image)
-
-
 def cutout(source, target, alpha_target=None):
     """Use genuine cutouts, but rembg images whose transparency is only a margin."""
     with Image.open(source) as opened:
@@ -274,16 +258,13 @@ def cutout(source, target, alpha_target=None):
     bounds = image.getchannel("A").getbbox()
     if not bounds:
         raise RuntimeError("未识别到商品主体，请换一张主体清晰的图片。")
-    image = harden_alpha(image)
-    image = smooth_binary_alpha(
-        image,
-        radius=max(2.4, min(image.size) * 0.002),
-    )
     if alpha_target is not None:
         target_alpha = Path(alpha_target)
         target_alpha.parent.mkdir(parents=True, exist_ok=True)
         image.save(target_alpha)
     image = image.crop(bounds)
+    if removed_background:
+        image = _soften_alpha_edges(image)
     target.parent.mkdir(parents=True, exist_ok=True)
     image.save(target)
     return image

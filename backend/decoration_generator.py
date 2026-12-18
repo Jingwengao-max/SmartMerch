@@ -21,7 +21,6 @@ from cutout_refinement import (
     matting_mode,
     needs_alpha_refinement,
     soften_alpha_edges as _soften_alpha_edges,
-    smooth_binary_alpha,
 )
 
 
@@ -309,10 +308,6 @@ def _prepare_image(
     request_width, request_height = _request_size(slot)
     target_edge = max(request_width, request_height)
     cutout.thumbnail((target_edge, target_edge), Image.Resampling.LANCZOS)
-    cutout = smooth_binary_alpha(
-        cutout,
-        radius=max(1.8, min(cutout.size) * 0.0018),
-    )
     if max(cutout.width, cutout.height) < 96:
         if diagnostics is not None:
             diagnostics["reason"] = "主体裁剪后长边不足 96 像素"
@@ -395,19 +390,14 @@ def _generation_prompt(
         requirements = [
             "主体必须是单个、完整、可辨识的真实实体物品。",
             "采用实物摄影或产品静物摄影质感。",
-            "禁止铁艺框架、金属镂空框、装饰边框、抽象线条、线稿、图标、吊坠造型或其他替代物。",
-            "主体必须是静态物体，不要悬浮、无接触支撑、动态平衡或复杂机械结构。",
         ]
     elif kind in {"几何图形", "几何图案"}:
         requirements = [
-            "主体必须是单个封闭、有面积的几何图形。",
-            "不能是线条、细线、折线、弧线、波浪线、声波、网格或线稿。",
-            "不要扩写成复杂的铁艺雕花、外框或无关装饰。",
+            "主体必须是单个封闭、有面积、颜色统一填充的几何图形。",
         ]
     else:
         requirements = [
-            "主体必须是有实体体积、可独立摆放的实际物品。",
-            "不能是抽象线条、弧线、波浪线、声波、光束、轨迹或特效。",
+            "主体必须是现实生活中有实体体积、可独立摆放的实际物品。",
         ]
     requirements.extend([
         "主体完整，背景必须是单一纯色。",

@@ -77,6 +77,10 @@ class DecorationPromptTests(unittest.TestCase):
             first_call.kwargs["json"]["messages"][0]["content"],
         )
         self.assertIn(
+            "item 必须是实际存在的实体物品，不能是几何图形或特效",
+            first_call.kwargs["json"]["messages"][0]["content"],
+        )
+        self.assertNotIn(
             "严禁写线条、细线、直线、折线、弧线、曲线、波浪线、声波",
             first_call.kwargs["json"]["messages"][0]["content"],
         )

@@ -481,7 +481,6 @@ async function startGenerate() {
         image: generationImage,
         uploadJobId: state.uploadJobId,
         content: { ...state.copy },
-        precut: Boolean(state.cutoutFile),
       })
       state.jobId = started.jobId
       let terminal = false
@@ -518,7 +517,6 @@ async function startGenerate() {
       uploadJobId: state.uploadJobId,
       style: state.style,
       copy: { ...state.copy },
-      precut: Boolean(state.cutoutFile),
     })
     if (!isCurrent()) return
     state.jobId = result.jobId

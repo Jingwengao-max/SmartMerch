@@ -390,14 +390,12 @@ export async function generateFromPosterTemplate(input: {
   image: File
   uploadJobId?: string
   content: Record<string, string | string[]>
-  precut?: boolean
 }): Promise<{ jobId: string; document: PosterDocument; previewUrl: string }> {
   await ensureAssetSession()
   const body = new FormData()
   body.append('image', input.image)
   if (input.uploadJobId) body.append('uploadJobId', input.uploadJobId)
   body.append('content', JSON.stringify(input.content))
-  body.append('precut', String(Boolean(input.precut)))
   return parseResponse<{ jobId: string; document: PosterDocument; previewUrl: string }>(
     await fetch(`${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/generate`, {
       credentials: 'include',
@@ -412,14 +410,12 @@ export async function startPosterTemplateGeneration(input: {
   image: File
   uploadJobId?: string
   content: Record<string, string | string[]>
-  precut?: boolean
 }): Promise<{ jobId: string; async: true; statusUrl: string }> {
   await ensureAssetSession()
   const body = new FormData()
   body.append('image', input.image)
   if (input.uploadJobId) body.append('uploadJobId', input.uploadJobId)
   body.append('content', JSON.stringify(input.content))
-  body.append('precut', String(Boolean(input.precut)))
   return parseResponse(
     await fetch(
       `${API_BASE}/api/templates/${encodeURIComponent(input.templateId)}/generate-async`,
@@ -538,7 +534,6 @@ export async function generatePosters(input: {
   uploadJobId?: string
   style: string
   copy: CopyVariant
-  precut?: boolean
 }): Promise<GenerateResult> {
   await ensureAssetSession()
   const body = new FormData()
@@ -546,7 +541,6 @@ export async function generatePosters(input: {
   if (input.uploadJobId) body.append('uploadJobId', input.uploadJobId)
   body.append('style', input.style)
   body.append('copy', JSON.stringify(input.copy))
-  body.append('precut', String(Boolean(input.precut)))
   return parseResponse<GenerateResult>(
     await fetch(`${API_BASE}/api/generate`, { method: 'POST', credentials: 'include', body })
   )

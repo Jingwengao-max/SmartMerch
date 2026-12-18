@@ -251,11 +251,6 @@ def render_editor_background(
     return {"url": _public(target)}
 
 
-def _use_precut_product(source: Path, target: Path) -> Image.Image:
-    """Crop an already segmented RGBA product without running segmentation again."""
-    return prepare_product(source, target, GENERATED_DIR, "", precut=True)
-
-
 app.include_router(create_cutout_router(GENERATED_DIR, _public))
 app.include_router(create_copywriting_router(GENERATED_DIR))
 app.include_router(create_system_router(RUNTIME_DIR))
@@ -458,7 +453,6 @@ def _run_async_dynamic_generation(
     source: Path,
     job_dir: Path,
     upload_job_id: str,
-    precut: bool,
 ) -> None:
     try:
         generation_job_event(
@@ -473,7 +467,6 @@ def _run_async_dynamic_generation(
             product_path,
             GENERATED_DIR,
             upload_job_id,
-            precut=precut,
         )
         product_visible_ratio = _visible_alpha_ratio(product)
         product_features = extract_product_features(product)
@@ -722,7 +715,6 @@ def generate_from_dynamic_template_async(
     image: UploadFile = File(...),
     content_json: str = Form("{}", alias="content"),
     upload_job_id: str = Form("", alias="uploadJobId"),
-    precut: bool = Form(False),
 ):
     suffix = Path(image.filename or "product.png").suffix.lower()
     if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
@@ -754,7 +746,6 @@ def generate_from_dynamic_template_async(
             source,
             job_dir,
             upload_job_id,
-            precut,
         ),
         daemon=True,
     ).start()
@@ -773,7 +764,6 @@ def generate_from_dynamic_template(
     image: UploadFile = File(...),
     content_json: str = Form("{}", alias="content"),
     upload_job_id: str = Form("", alias="uploadJobId"),
-    precut: bool = Form(False),
 ):
     suffix = Path(image.filename or "product.png").suffix.lower()
     if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
@@ -802,7 +792,6 @@ def generate_from_dynamic_template(
             product_path,
             GENERATED_DIR,
             upload_job_id,
-            precut=precut,
         )
         product_visible_ratio = _visible_alpha_ratio(product)
         product_features = extract_product_features(product)

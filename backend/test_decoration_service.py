@@ -273,7 +273,7 @@ class DecorationServiceTests(unittest.TestCase):
             "模板解析得到的配色",
         )
 
-    def test_geometric_pattern_prompt_requires_closed_area_and_forbids_lines(self):
+    def test_geometric_pattern_prompt_requires_closed_uniform_filled_area(self):
         prompt_text = _generation_prompt(
             "折线",
             ["#222222", "#ffffff"],
@@ -282,8 +282,8 @@ class DecorationServiceTests(unittest.TestCase):
         )
         spec = json.loads(prompt_text.split("\n", 1)[1])
         requirements = "\n".join(spec["硬性要求"])
-        self.assertIn("封闭、有面积的几何图形", requirements)
-        self.assertIn("不能是线条", requirements)
+        self.assertIn("封闭、有面积、颜色统一填充的几何图形", requirements)
+        self.assertNotIn("不能是线条", requirements)
         self.assertNotIn("细线必须连续", requirements)
 
     def test_real_item_prompt_puts_subject_and_kind_before_background_rules(self):
