@@ -67,6 +67,7 @@ from services.asset_access import (
     require_upload_job,
     require_work_owner,
 )
+from services.template_preview import render_template_preview
 from services.job_concurrency import (
     background_generation_slot,
     limit_image_jobs,
@@ -98,6 +99,7 @@ _load_local_env()
 ROOT = Path(__file__).resolve().parent
 WEB_DIR = ROOT / "web"
 FRONTEND_DIR = ROOT.parent / "dist"
+BUILTIN_TEMPLATE_DIR = ROOT / "builtin_templates"
 RUNTIME_DIR = Path(os.getenv("SMARTMERCH_RUNTIME_DIR", str(ROOT))).expanduser().resolve()
 GENERATED_DIR = RUNTIME_DIR / "generated"
 DATA_DIR = RUNTIME_DIR / "data"
@@ -183,6 +185,86 @@ init_db()
 
 def _public(path: Path) -> str:
     return f"/generated/{path.relative_to(GENERATED_DIR).as_posix()}"
+
+
+def _refresh_template_preview(template: dict[str, Any]) -> Path:
+    template_id = str(template.get("templateId") or "")
+    if not template_id:
+        raise ValueError("模板缺少 templateId，无法生成预览图。")
+    directory = DYNAMIC_TEMPLATE_DIR / template_id
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / "preview.jpg"
+    temporary = directory / f".preview-{uuid.uuid4().hex}.jpg"
+    try:
+        render_template_preview(template, _poster_renderer).save(
+            temporary,
+            format="JPEG",
+            quality=88,
+            optimize=True,
+        )
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
+def _builtin_template_ids() -> list[str]:
+    index_path = BUILTIN_TEMPLATE_DIR / "index.json"
+    try:
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    ids = index.get("templateIds") if isinstance(index, dict) else None
+    if not isinstance(ids, list):
+        return []
+    result = []
+    for value in ids:
+        template_id = str(value or "").strip()
+        if (
+            template_id
+            and template_id not in result
+            and (BUILTIN_TEMPLATE_DIR / template_id / "template.json").is_file()
+        ):
+            result.append(template_id)
+    return result
+
+
+def _is_builtin_template(template_id: str) -> bool:
+    return template_id in _builtin_template_ids()
+
+
+def _load_any_template(template_id: str) -> dict[str, Any]:
+    builtin = _is_builtin_template(template_id)
+    directory = BUILTIN_TEMPLATE_DIR if builtin else DYNAMIC_TEMPLATE_DIR
+    template = load_dynamic_template(template_id, directory)
+    template["builtin"] = builtin
+    return template
+
+
+def _ensure_template_preview(summary: dict[str, Any]) -> dict[str, Any]:
+    template_id = str(summary.get("templateId") or "")
+    if not template_id:
+        return summary
+    directory = DYNAMIC_TEMPLATE_DIR / template_id
+    preview_path = directory / "preview.jpg"
+    source_path = directory / "template.json"
+    try:
+        stale = not preview_path.is_file() or (
+            source_path.is_file()
+            and preview_path.stat().st_mtime_ns < source_path.stat().st_mtime_ns
+        )
+        if stale:
+            template = load_dynamic_template(template_id, DYNAMIC_TEMPLATE_DIR)
+            _refresh_template_preview(template)
+        if preview_path.is_file():
+            version = preview_path.stat().st_mtime_ns
+            summary["previewUrl"] = (
+                f"/api/templates/{template_id}/preview?v={version}"
+            )
+    except Exception as error:
+        print(f"模板预览图生成失败（{template_id}）：{error}", flush=True)
+    summary["builtin"] = False
+    return summary
 
 
 @app.post("/api/editor-assets", dependencies=[Depends(limit_image_jobs)])
@@ -396,25 +478,87 @@ def save_poster_template(payload: dict[str, Any]):
     template = payload.get("template", payload)
     if not isinstance(template, dict):
         raise HTTPException(400, "template 必须是 JSON 对象。")
+    requested_id = str(
+        payload.get("templateId") or template.get("templateId") or ""
+    ).strip()
+    if _is_builtin_template(requested_id):
+        raise HTTPException(403, "系统内置模板只读，不能覆盖。")
     try:
-        return save_dynamic_template(
+        saved = save_dynamic_template(
             template,
             DYNAMIC_TEMPLATE_DIR,
-            template_id=str(payload.get("templateId") or template.get("templateId") or ""),
+            template_id=requested_id,
         )
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
+    try:
+        _refresh_template_preview(saved)
+    except Exception as error:
+        print(f"模板预览图生成失败（{saved.get('templateId', '')}）：{error}", flush=True)
+    return saved
 
 
 @app.get("/api/templates")
 def dynamic_templates():
-    return {"templates": list_dynamic_templates(DYNAMIC_TEMPLATE_DIR)}
+    builtin_summaries = {
+        summary["templateId"]: summary
+        for summary in list_dynamic_templates(BUILTIN_TEMPLATE_DIR)
+    }
+    templates = []
+    builtin_ids = _builtin_template_ids()
+    for template_id in builtin_ids:
+        summary = builtin_summaries.get(template_id)
+        if summary is None:
+            continue
+        summary["builtin"] = True
+        preview_path = BUILTIN_TEMPLATE_DIR / template_id / "preview.jpg"
+        if preview_path.is_file():
+            summary["previewUrl"] = (
+                f"/api/templates/{template_id}/preview?v={preview_path.stat().st_mtime_ns}"
+            )
+        templates.append(summary)
+    reserved_ids = set(builtin_ids)
+    templates.extend(
+        _ensure_template_preview(summary)
+        for summary in list_dynamic_templates(DYNAMIC_TEMPLATE_DIR)
+        if summary.get("templateId") not in reserved_ids
+    )
+    return {
+        "templates": templates
+    }
+
+
+@app.get("/api/templates/{template_id}/preview", include_in_schema=False)
+def dynamic_template_preview(template_id: str):
+    builtin = _is_builtin_template(template_id)
+    directory = BUILTIN_TEMPLATE_DIR if builtin else DYNAMIC_TEMPLATE_DIR
+    try:
+        template = load_dynamic_template(template_id, directory)
+        preview_path = directory / template_id / "preview.jpg"
+        source_path = directory / template_id / "template.json"
+        stale = not preview_path.is_file() or (
+            source_path.is_file()
+            and preview_path.stat().st_mtime_ns < source_path.stat().st_mtime_ns
+        )
+        if stale and not builtin:
+            preview_path = _refresh_template_preview(template)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    if not preview_path.is_file():
+        raise HTTPException(404, "模板预览图不可用。")
+    return FileResponse(
+        preview_path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 @app.get("/api/templates/{template_id}")
 def dynamic_template(template_id: str):
     try:
-        return load_dynamic_template(template_id, DYNAMIC_TEMPLATE_DIR)
+        return _load_any_template(template_id)
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
@@ -424,19 +568,26 @@ def dynamic_template(template_id: str):
 @app.put("/api/templates/{template_id}", dependencies=[Depends(get_current_user)])
 def update_poster_template(template_id: str, payload: dict[str, Any]):
     """Update an existing template: prompt, layers, bbox, zIndex, fields…"""
+    if _is_builtin_template(template_id):
+        raise HTTPException(403, "系统内置模板只读，不能编辑或重命名。")
     template = payload.get("template", payload)
     if not isinstance(template, dict):
         raise HTTPException(400, "template 必须是 JSON 对象。")
     try:
         existing = load_dynamic_template(template_id, DYNAMIC_TEMPLATE_DIR)
         merged = {**existing, **template, "templateId": template_id}
-        return save_dynamic_template(
+        saved = save_dynamic_template(
             merged, DYNAMIC_TEMPLATE_DIR, template_id=template_id
         )
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
+    try:
+        _refresh_template_preview(saved)
+    except Exception as error:
+        print(f"模板预览图生成失败（{template_id}）：{error}", flush=True)
+    return saved
 
 
 @app.get("/api/generation-jobs/{job_id}")
@@ -753,7 +904,7 @@ def generate_from_dynamic_template_async(
     if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
         raise HTTPException(400, "请上传 PNG、JPG 或 WEBP 商品图片。")
     try:
-        template = load_dynamic_template(template_id, DYNAMIC_TEMPLATE_DIR)
+        template = _load_any_template(template_id)
         content = json.loads(content_json)
         if not isinstance(content, dict):
             raise ValueError("content 必须是 JSON 对象。")
@@ -805,7 +956,7 @@ def generate_from_dynamic_template(
     if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
         raise HTTPException(400, "请上传 PNG、JPG 或 WEBP 商品图片。")
     try:
-        template = load_dynamic_template(template_id, DYNAMIC_TEMPLATE_DIR)
+        template = _load_any_template(template_id)
         content = json.loads(content_json)
         if not isinstance(content, dict):
             raise ValueError("content 必须是 JSON 对象。")
@@ -1025,7 +1176,7 @@ def generate_dynamic_template_copy(
     context: str = Form("{}"),
 ):
     try:
-        template = load_dynamic_template(template_id, DYNAMIC_TEMPLATE_DIR)
+        template = _load_any_template(template_id)
         context_data = json.loads(context)
         if not isinstance(context_data, dict):
             raise ValueError("context 必须是 JSON 对象。")
@@ -1047,7 +1198,7 @@ def generate_dynamic_template_copy(
 @app.post("/api/templates/{template_id}/copy/refine")
 def refine_dynamic_template_copy(request: Request, template_id: str, payload: dict[str, Any]):
     try:
-        template = load_dynamic_template(template_id, DYNAMIC_TEMPLATE_DIR)
+        template = _load_any_template(template_id)
         result = refine_template_copy(
             _job_product_path(str(payload.get("jobId", "")), GENERATED_DIR, request),
             template,

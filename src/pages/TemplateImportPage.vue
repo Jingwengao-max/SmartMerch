@@ -27,6 +27,7 @@ import {
 } from '@/utils/backgroundTexture'
 import { referenceProductColor } from '@/utils/color'
 import { copyLayer, pasteLayer } from '@/utils/layerClipboard'
+import { applyLayerPriority } from '@/utils/layerPriority'
 import { resizeRotatedBox, type ResizeDirection } from '@/utils/layerGeometry'
 import ImageCropDialog from '@/components/studio/ImageCropDialog.vue'
 
@@ -436,6 +437,7 @@ function updateRole(id: string, role: string) {
         fill: productReferenceColor.value,
       }
     }
+    applyPriorityOrder()
     saveAnalysis()
   }
 }
@@ -518,6 +520,7 @@ function addObservation(type: 'text' | 'image' | 'shape') {
         style: { fill: productReferenceColor.value, shape: 'rect' },
       }
   analysis.value.observations.push(observation)
+  applyPriorityOrder()
   selectedId.value = id
   saveAnalysis()
 }
@@ -621,7 +624,15 @@ function updateNumber(id: string, key: 'zIndex' | 'opacity' | 'rotation',
   updateObservation(id, (item) => {
     const parsed = Number(value)
     if (!Number.isFinite(parsed)) return
-    if (key === 'zIndex') item.zIndex = Math.round(parsed)
+    if (key === 'zIndex') {
+      item.zIndex = Math.round(parsed)
+      if (analysis.value) {
+        analysis.value.analysisMeta = {
+          ...(analysis.value.analysisMeta || {}),
+          layerOrderCustomized: true,
+        }
+      }
+    }
     if (key === 'opacity') item.opacity = Math.max(0, Math.min(1, parsed))
     if (key === 'rotation') {
       item.rotation = ((parsed + 180) % 360 + 360) % 360 - 180
@@ -666,12 +677,27 @@ function selectObservation(id: string) {
   selectedId.value = id
 }
 
-function applyObservationOrder(next: PosterObservation[]) {
+function applyPriorityOrder() {
+  if (!analysis.value) return
+  analysis.value.observations = applyLayerPriority(analysis.value.observations)
+  analysis.value.analysisMeta = {
+    ...(analysis.value.analysisMeta || {}),
+    layerOrderCustomized: false,
+  }
+}
+
+function applyObservationOrder(next: PosterObservation[], manual = false) {
   if (!analysis.value) return
   next.forEach((item, index) => {
     item.zIndex = next.length - index
   })
   analysis.value.observations = next
+  if (manual) {
+    analysis.value.analysisMeta = {
+      ...(analysis.value.analysisMeta || {}),
+      layerOrderCustomized: true,
+    }
+  }
   saveAnalysis()
 }
 
@@ -683,7 +709,7 @@ function moveObservation(id: string, offset: -1 | 1) {
   checkpoint()
   const [moved] = next.splice(sourceIndex, 1)
   next.splice(targetIndex, 0, moved)
-  applyObservationOrder(next)
+  applyObservationOrder(next, true)
   selectedId.value = id
 }
 
@@ -1030,7 +1056,7 @@ function dropLayer(event: DragEvent, targetId: string) {
   const [moved] = layers.splice(sourceIndex, 1)
   const targetIndex = layers.findIndex((item) => item.id === targetId)
   layers.splice(targetIndex, 0, moved)
-  applyObservationOrder(layers)
+  applyObservationOrder(layers, true)
 }
 
 async function compileTemplate() {
@@ -1250,7 +1276,7 @@ onBeforeUnmount(() => {
 
         <section class="border border-warm-300 bg-paper p-4">
           <div class="flex items-center justify-between">
-            <h2 class="font-display text-xl">已保存模板</h2>
+            <h2 class="font-display text-xl">模板库</h2>
             <span class="text-[10px] text-ink-faint">{{ savedTemplates.length }} 个</span>
           </div>
           <p v-if="!savedTemplates.length" class="mt-3 text-xs text-ink-faint">还没有保存模板</p>
@@ -1258,39 +1284,70 @@ onBeforeUnmount(() => {
             <div
               v-for="item in savedTemplates"
               :key="item.templateId"
-              class="border border-warm-300 p-2 transition-colors hover:border-ink"
+              class="relative min-h-[84px] pl-5"
             >
-              <template v-if="renamingTemplateId === item.templateId">
-                <input
-                  v-model="renameDraft"
-                  class="field-input"
-                  maxlength="40"
-                  autofocus
-                  @keydown.enter.prevent="confirmRename(item)"
-                  @keydown.escape="renamingTemplateId = ''"
+              <div
+                class="pointer-events-none absolute left-0 top-1/2 z-10 w-14 -translate-y-1/2 -rotate-2 border-[3px] border-paper bg-warm-100 shadow-[0_5px_14px_rgba(43,39,35,0.2)]"
+                aria-hidden="true"
+              >
+                <img
+                  v-if="item.previewUrl"
+                  :src="assetUrl(item.previewUrl)"
+                  :alt="`${item.name}模板预览`"
+                  class="aspect-[3/4] w-full bg-warm-100 object-contain"
+                  draggable="false"
                 />
-                <div class="mt-2 flex gap-2">
-                  <button class="btn-rect px-2 py-1 text-[10px]" @click="confirmRename(item)">确定</button>
-                  <button class="px-2 py-1 text-[10px] text-ink-faint" @click="renamingTemplateId = ''">取消</button>
-                </div>
-              </template>
-              <template v-else>
-                <button
-                  class="block w-full truncate text-left text-sm"
-                  @click="openSavedTemplate(item.templateId)"
-                >{{ item.name }}</button>
-                <div class="mt-2 flex flex-wrap gap-2">
-                  <button class="btn-rect px-2 py-1 text-[10px]" @click="editSavedTemplate(item.templateId)">打开编辑</button>
-                  <button class="px-2 py-1 text-[10px] text-sage" @click="beginRename(item)">重命名</button>
-                  <RouterLink
-                    :to="{ path: '/studio', query: { template: item.templateId } }"
-                    class="px-2 py-1 text-[10px] text-ink-soft"
-                  >用于生成</RouterLink>
-                </div>
-              </template>
-              <span class="mt-1 block text-[10px] text-ink-faint">
-                {{ item.layerCount }} 图层 · {{ item.fieldCount }} 字段
-              </span>
+                <span
+                  v-else
+                  class="flex aspect-[3/4] w-full items-center justify-center font-display text-base text-ink"
+                  :style="{ background: item.backgroundColor || '#f5f5f5' }"
+                >{{ item.name.slice(0, 1) }}</span>
+              </div>
+              <div class="h-full border border-warm-300 p-2 pl-11 transition-colors hover:border-ink">
+                <template v-if="renamingTemplateId === item.templateId">
+                  <input
+                    v-model="renameDraft"
+                    class="field-input"
+                    maxlength="40"
+                    autofocus
+                    @keydown.enter.prevent="confirmRename(item)"
+                    @keydown.escape="renamingTemplateId = ''"
+                  />
+                  <div class="mt-2 flex gap-2">
+                    <button class="btn-rect px-2 py-1 text-[10px]" @click="confirmRename(item)">确定</button>
+                    <button class="px-2 py-1 text-[10px] text-ink-faint" @click="renamingTemplateId = ''">取消</button>
+                  </div>
+                </template>
+                <template v-else>
+                  <button
+                    class="block w-full truncate text-left text-sm"
+                    @click="openSavedTemplate(item.templateId)"
+                  >{{ item.name }}</button>
+                  <div class="mt-2 flex flex-wrap gap-2">
+                    <button
+                      v-if="!item.builtin"
+                      class="btn-rect px-2 py-1 text-[10px]"
+                      @click="editSavedTemplate(item.templateId)"
+                    >打开编辑</button>
+                    <button
+                      v-if="!item.builtin"
+                      class="px-2 py-1 text-[10px] text-sage"
+                      @click="beginRename(item)"
+                    >重命名</button>
+                    <span
+                      v-else
+                      class="border border-sage/40 bg-sage/10 px-2 py-1 text-[10px] text-sage"
+                    >系统内置 · 只读</span>
+                    <RouterLink
+                      :to="{ path: '/studio', query: { template: item.templateId } }"
+                      class="px-2 py-1 text-[10px] text-ink-soft"
+                    >用于生成</RouterLink>
+                  </div>
+                </template>
+                <span class="mt-1 block text-[10px] text-ink-faint">
+                  {{ item.layerCount }} 图层 · {{ item.fieldCount }} 字段
+                </span>
+              </div>
             </div>
             <RouterLink
               v-if="template && savedTemplates.length"
@@ -1408,6 +1465,7 @@ onBeforeUnmount(() => {
           </p>
           <div class="mt-3 flex flex-wrap gap-2">
             <button
+              v-if="!template.builtin"
               class="btn-rect px-3 py-1.5 text-xs"
               @click="editSavedTemplate(template.templateId)"
             >打开编辑此模板</button>

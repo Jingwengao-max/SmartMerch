@@ -100,6 +100,24 @@ npm run build
 
 本地运行数据默认位于 `backend/`。其中 `generated/` 存放生成资源和动态模板，`works/` 存放作品资源，`data/app.db` 存放用户、会话和作品记录。迁移实例时应一起保留这些数据。可选的 Supabase 配置用于任务和反馈元数据记录。
 
+需要把本地某个账号及其作品合并到已部署实例时，先生成本地迁移包（迁移包包含密码哈希和私有作品素材，只通过可信渠道传递，不提交到 Git）：
+
+```powershell
+.\.venv\Scripts\python.exe backend\scripts\account_migration.py export `
+  --runtime backend --email your@email.com `
+  --output output\smartmerch-account.zip
+```
+
+部署新版本后，在部署容器内执行先演练、再合并、最后核对：
+
+```bash
+python backend/scripts/account_migration.py import --runtime /data --bundle /tmp/smartmerch-account.zip --dry-run
+python backend/scripts/account_migration.py import --runtime /data --bundle /tmp/smartmerch-account.zip
+python backend/scripts/account_migration.py verify --runtime /data --bundle /tmp/smartmerch-account.zip --email your@email.com
+```
+
+`import` 会先备份目标数据库，只合并指定账号和作品，保留部署端其他人的数据；不会复制本地登录会话，迁移后使用原邮箱和密码重新登录即可。
+
 ## 项目资料
 
 - [后端使用说明](backend/README.md)与 [API 契约](backend/API_CONTRACT.md)。
@@ -108,4 +126,4 @@ npm run build
 
 ### 模板权限
 
-系统内置风格模板由代码提供，只读、不可编辑或重命名。用户从参考海报解析生成的动态模板归属于模板库，登录后可以保存、编辑和重命名；模板列表和使用生成不要求管理员身份。
+系统内置模板分为两类：**固定模板**是由代码提供的 5 套固定风格；**自由模板**是固化在 `backend/builtin_templates/` 并随代码部署的 5 套解析版式。两类都是只读、不可编辑或重命名。用户从参考海报新解析生成的自有模板保存在运行数据的 `generated/templates/`，登录后可以保存、编辑和重命名；模板列表和使用生成不要求管理员身份。

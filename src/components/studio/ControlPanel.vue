@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useStudio } from '@/composables/useStudio'
 import { useWorks } from '@/composables/useWorks'
+import { assetUrl } from '@/services/posterApi'
 import CopyVariantCard from './CopyVariantCard.vue'
 
 const {
@@ -43,6 +44,8 @@ const orderedFields = computed(() => {
     .sort((a, b) => (priority[a.field.key] ?? 2) - (priority[b.field.key] ?? 2) || a.index - b.index)
     .map(({ field }) => field)
 })
+const builtinFreeCount = computed(() => dynamicTemplates.value.filter((item) => item.builtin).length)
+const customTemplateCount = computed(() => dynamicTemplates.value.filter((item) => !item.builtin).length)
 function openPicker() {
   fileInput.value?.click()
 }
@@ -95,82 +98,133 @@ function chooseCandidate(index: number) {
       </div>
 
       <!-- 1 风格 -->
-      <div v-else-if="step === 1" class="space-y-5">
+      <div v-else-if="step === 1" class="space-y-4">
         <p class="text-sm leading-relaxed text-ink-soft">
           选择海报的视觉风格。
         </p>
-        <button
-          v-for="item in styles"
-          :key="item.key"
-          type="button"
-          class="flex w-full items-start gap-4 border px-4 py-3.5 text-left transition-colors"
-          :class="[
-            state.style === item.key ? 'border-ink' : 'border-warm-300',
-            'hover:border-ink/50',
-          ]"
-          @click="selectStyle(item.key)"
-        >
-          <span class="mt-0.5 flex gap-1.5">
-            <span class="h-5 w-5 rounded-full border border-black/10" :style="{ background: item.bg }"></span>
-            <span class="h-5 w-5 rounded-full border border-black/10" :style="{ background: item.fg }"></span>
-          </span>
-          <span class="flex-1">
-            <span class="block font-display text-lg leading-tight">{{ item.name }}</span>
-            <span class="mt-0.5 block text-sm text-ink-soft">{{ item.desc }}</span>
-          </span>
-          <span class="font-mono text-[10px] uppercase tracking-[0.12em] text-ink-faint">
-            {{ item.en }}
-          </span>
-        </button>
-
-        <div class="border-t border-warm-300 pt-5">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="font-display text-lg">我的模板</p>
-              <p class="mt-1 text-xs text-ink-faint">从参考海报解析并保存的动态模板</p>
+        <section class="space-y-6 border border-warm-300 bg-paper p-4">
+          <div>
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex items-baseline gap-2">
+                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-sage">Fixed</span>
+                <h3 class="font-display text-lg leading-none">固定模板</h3>
+              </div>
+              <span class="text-[10px] text-ink-faint">{{ styles.length }} 套 · 系统内置</span>
             </div>
-            <span class="font-mono text-[10px] text-ink-faint">{{ dynamicTemplates.length }}</span>
-          </div>
-          <p v-if="loadingTemplates" class="mt-3 text-xs text-ink-faint">正在加载模板…</p>
-          <p v-else-if="!dynamicTemplates.length" class="mt-3 text-xs text-ink-faint">
-            还没有动态模板，请先从“解析参考海报”入口创建。
-          </p>
-          <div v-else class="mt-3 space-y-2">
-            <div
-              v-for="item in dynamicTemplates"
-              :key="item.templateId"
-              class="flex items-stretch gap-2"
-            >
-              <button
-                type="button"
-                class="flex flex-1 items-start justify-between gap-3 border px-4 py-3 text-left transition-colors hover:border-ink/50"
-                :class="state.dynamicTemplate?.templateId === item.templateId ? 'border-ink bg-warm-100' : 'border-warm-300'"
-                @click="selectDynamicTemplate(item.templateId)"
+            <div class="mt-3 space-y-2">
+              <div
+                v-for="item in styles"
+                :key="item.key"
+                class="relative min-h-[76px] pl-5"
               >
-                <span class="min-w-0">
-                  <span class="block truncate font-display text-lg">{{ item.name }}</span>
-                  <span class="mt-1 block text-xs text-ink-faint">
-                    {{ item.layerCount }} 图层 · {{ item.fieldCount }} 字段
+                <div
+                  class="pointer-events-none absolute left-0 top-1/2 z-10 w-14 -translate-y-1/2 -rotate-2 border-[3px] border-paper bg-warm-100 shadow-[0_5px_14px_rgba(43,39,35,0.2)]"
+                  aria-hidden="true"
+                >
+                  <img
+                    :src="item.preview"
+                    :alt="`${item.name}风格预览`"
+                    class="aspect-[3/4] w-full bg-warm-100 object-contain"
+                    draggable="false"
+                  />
+                </div>
+                <button
+                  type="button"
+                  class="flex min-h-[76px] w-full items-center gap-3 border py-2.5 pl-11 pr-3 text-left transition-colors hover:border-ink/50"
+                  :class="state.style === item.key ? 'border-ink bg-warm-100' : 'border-warm-300'"
+                  @click="selectStyle(item.key)"
+                >
+                  <span class="min-w-0 flex-1">
+                    <span class="flex items-center gap-1.5">
+                      <span class="block font-display text-lg leading-tight">{{ item.name }}</span>
+                      <span class="shrink-0 border border-sage/40 bg-sage/10 px-1 text-[9px] leading-4 text-sage">系统</span>
+                    </span>
+                    <span class="mt-0.5 block text-sm leading-snug text-ink-soft">{{ item.desc }}</span>
                   </span>
-                </span>
-                <span
-                  class="mt-1 h-5 w-5 shrink-0 rounded-full border border-black/10"
-                  :style="{ background: item.backgroundColor || '#f5f5f5' }"
-                  :title="item.backgroundColor || '纯色背景'"
-                ></span>
-              </button>
-              <RouterLink
-                :to="`/template-editor/${item.templateId}`"
-                class="flex items-center border border-warm-300 px-3 text-xs hover:border-ink"
-              >
-                编辑
-              </RouterLink>
+                  <span class="shrink-0 font-mono text-[10px] uppercase tracking-[0.12em] text-ink-faint">
+                    {{ item.en }}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
-          <RouterLink to="/template-import" class="btn-link mt-4 inline-flex text-xs">
-            解析新的参考海报 →
-          </RouterLink>
-        </div>
+
+          <div>
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex items-baseline gap-2">
+                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-sage">Free</span>
+                <h3 class="font-display text-lg leading-none">自由模板</h3>
+              </div>
+              <span class="text-[10px] text-ink-faint">
+                {{ builtinFreeCount }} 套系统内置<template v-if="customTemplateCount"> · {{ customTemplateCount }} 套个人</template>
+              </span>
+            </div>
+            <p v-if="loadingTemplates" class="mt-3 text-xs text-ink-faint">正在加载模板…</p>
+            <p v-else-if="!dynamicTemplates.length" class="mt-3 text-xs text-ink-faint">
+              还没有自由模板，请先从“解析参考海报”入口创建。
+            </p>
+            <div v-else class="mt-3 space-y-2">
+              <div
+                v-for="item in dynamicTemplates"
+                :key="item.templateId"
+                class="relative flex min-h-[76px] items-stretch gap-2 pl-5"
+              >
+                <div
+                  class="pointer-events-none absolute left-0 top-1/2 z-10 w-14 -translate-y-1/2 -rotate-2 border-[3px] border-paper bg-warm-100 shadow-[0_5px_14px_rgba(43,39,35,0.2)]"
+                  aria-hidden="true"
+                >
+                  <img
+                    v-if="item.previewUrl"
+                    :src="assetUrl(item.previewUrl)"
+                    :alt="`${item.name}模板预览`"
+                    class="aspect-[3/4] w-full bg-warm-100 object-contain"
+                    draggable="false"
+                  />
+                  <span
+                    v-else
+                    class="flex aspect-[3/4] w-full items-center justify-center font-display text-base text-ink"
+                    :style="{
+                      background: item.backgroundColor || '#f5f5f5',
+                    }"
+                  >{{ item.name.slice(0, 1) }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="flex min-w-0 flex-1 items-center border py-2.5 pl-11 pr-3 text-left transition-colors hover:border-ink/50"
+                  :class="state.dynamicTemplate?.templateId === item.templateId ? 'border-ink bg-warm-100' : 'border-warm-300'"
+                  @click="selectDynamicTemplate(item.templateId)"
+                >
+                  <span class="min-w-0">
+                    <span class="flex items-center gap-1.5">
+                      <span class="block truncate font-display text-lg">{{ item.name }}</span>
+                      <span
+                        v-if="item.builtin"
+                        class="shrink-0 border border-sage/40 bg-sage/10 px-1 text-[9px] leading-4 text-sage"
+                      >系统</span>
+                    </span>
+                    <span class="mt-1 block text-xs text-ink-faint">
+                      {{ item.layerCount }} 图层 · {{ item.fieldCount }} 字段
+                    </span>
+                  </span>
+                </button>
+                <RouterLink
+                  v-if="!item.builtin"
+                  :to="`/template-editor/${item.templateId}`"
+                  class="flex items-center border border-warm-300 px-3 text-xs hover:border-ink"
+                >
+                  编辑
+                </RouterLink>
+                <span
+                  v-else
+                  class="flex items-center border border-warm-300 bg-warm-100 px-2 text-[10px] text-ink-faint"
+                >只读</span>
+              </div>
+            </div>
+            <RouterLink to="/template-import" class="btn-link mt-4 inline-flex text-xs">
+              解析新的参考海报 →
+            </RouterLink>
+          </div>
+        </section>
         <p v-if="selectedStyle" class="text-xs text-ink-faint">当前选择：{{ selectedStyle.name }}</p>
       </div>
 

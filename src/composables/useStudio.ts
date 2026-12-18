@@ -25,6 +25,11 @@ import {
   type PosterTemplateSummary,
 } from '@/services/posterApi'
 import type { WorkDetail } from '@/services/worksApi'
+import editorialPreview from '@/assets/images/works/showcase-2-magazine.png'
+import simplePreview from '@/assets/images/works/showcase-4-minimal.jpg'
+import comicPreview from '@/assets/images/works/showcase-3-retro.png'
+import literaryPreview from '@/assets/images/works/showcase-5-literary.jpg'
+import texturePreview from '@/assets/images/works/showcase-7-texture.png'
 
 export const steps = [
   { no: '01', key: 'upload', title: '上传商品', en: 'Upload' },
@@ -42,33 +47,34 @@ export interface Style {
   available: boolean
   bg: string
   fg: string
+  preview?: string
 }
 
 export const styles: Style[] = [
   {
     key: 'editorial', name: '杂志', en: 'Editorial',
     desc: '暖纸底色、超大标题与手作感装饰',
-    available: true, bg: '#faf5ed', fg: '#2b2723',
+    available: true, bg: '#faf5ed', fg: '#2b2723', preview: editorialPreview,
   },
   {
     key: 'style2', name: '简约', en: 'Simple',
     desc: '清晰留白、重点突出、信息层级简洁',
-    available: true, bg: '#f5f5f5', fg: '#2b2723',
+    available: true, bg: '#f5f5f5', fg: '#2b2723', preview: simplePreview,
   },
   {
     key: 'retro', name: '漫画', en: 'Comic',
     desc: '夸张标题、斜切构图与手绘轮廓感',
-    available: true, bg: '#f7f0df', fg: '#6f2416',
+    available: true, bg: '#f7f0df', fg: '#6f2416', preview: comicPreview,
   },
   {
     key: 'literary', name: '文艺', en: 'Literary',
     desc: '高留白、纸感扫描与诗性微编辑',
-    available: true, bg: '#f1eadb', fg: '#303030',
+    available: true, bg: '#f1eadb', fg: '#303030', preview: literaryPreview,
   },
   {
     key: 'collage', name: '质感', en: 'Texture',
     desc: '原色商品、专色纸块与撕纸构图',
-    available: true, bg: '#f4f0e6', fg: '#2574d8',
+    available: true, bg: '#f4f0e6', fg: '#2574d8', preview: texturePreview,
   },
 ]
 
@@ -151,8 +157,10 @@ const selectedStyle = computed<Style | null>(() => {
     return {
       key: `dynamic:${state.dynamicTemplate.templateId}`,
       name: state.dynamicTemplate.name,
-      en: 'My Template',
-      desc: '从参考海报编译的动态模板',
+      en: state.dynamicTemplate.builtin ? 'Built-in Template' : 'My Template',
+      desc: state.dynamicTemplate.builtin
+        ? '系统内置模板（只读）'
+        : '从参考海报编译的动态模板',
       available: true,
       bg: String(background.color || palette[0] || '#f5f5f5'),
       fg: palette[2] || palette[1] || '#2b2723',

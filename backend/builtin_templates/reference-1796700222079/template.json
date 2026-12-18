@@ -1,0 +1,597 @@
+{
+  "schemaVersion": 1,
+  "templateId": "reference-1796700222079",
+  "name": "俏皮",
+  "canvas": {
+    "width": 590,
+    "height": 836
+  },
+  "style": {
+    "adjectives": [],
+    "category": "待确认",
+    "palette": [
+      "#FFD700",
+      "#000000",
+      "#FFFFFF"
+    ],
+    "tone": "待确认",
+    "average": [
+      223,
+      200,
+      81
+    ]
+  },
+  "decorations": [
+    {
+      "id": "decoration_1",
+      "function": "装饰",
+      "kind": "装饰"
+    },
+    {
+      "id": "decoration_2",
+      "function": "装饰",
+      "kind": "装饰"
+    },
+    {
+      "id": "decoration_3",
+      "function": "装饰",
+      "kind": "装饰"
+    }
+  ],
+  "background": {
+    "mode": "solid",
+    "color": "#FFD700",
+    "texture": "paper",
+    "textureIntensity": 0.12,
+    "textureScale": 1.0
+  },
+  "fields": [
+    {
+      "key": "product",
+      "label": "商品图片",
+      "type": "image",
+      "required": true,
+      "maxChars": 0,
+      "maxLines": 0,
+      "replaceable": true
+    },
+    {
+      "key": "title",
+      "label": "主标题",
+      "type": "text",
+      "required": true,
+      "maxChars": 9,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "subtitle",
+      "label": "商品名",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "slogan",
+      "label": "口号",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "price",
+      "label": "价格",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "text_5",
+      "label": "文本",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "footer",
+      "label": "底部说明",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "slogan_10",
+      "label": "口号",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    }
+  ],
+  "layers": [
+    {
+      "id": "text_1",
+      "type": "text",
+      "role": "title",
+      "bbox": [
+        0.14,
+        0.08,
+        0.72,
+        0.27
+      ],
+      "rotation": 0,
+      "zIndex": 11,
+      "opacity": 1,
+      "sourceObservationId": "text_1",
+      "confidence": 0.99,
+      "reviewRequired": false,
+      "bindTo": "title",
+      "style": {
+        "fontId": "xiaowei",
+        "fontSize": 144,
+        "referenceFontSize": 144,
+        "reportedFontSize": 144,
+        "fontSizeSource": "vision",
+        "fontWeight": 900,
+        "color": "#000000",
+        "textAlign": "center",
+        "lineHeight": 170,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "text_2",
+      "type": "text",
+      "role": "subtitle",
+      "bbox": [
+        0.328986,
+        0.037654,
+        0.34,
+        0.035188
+      ],
+      "rotation": 0,
+      "zIndex": 7,
+      "opacity": 1,
+      "sourceObservationId": "text_2",
+      "confidence": 0.98,
+      "reviewRequired": false,
+      "bindTo": "subtitle",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 28,
+        "referenceFontSize": 28,
+        "reportedFontSize": 28,
+        "fontSizeSource": "vision",
+        "fontWeight": 400,
+        "color": "#000000",
+        "textAlign": "center",
+        "lineHeight": 33,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "text_3",
+      "type": "text",
+      "role": "slogan",
+      "bbox": [
+        0.658472,
+        0.462139,
+        0.277134,
+        0.12
+      ],
+      "rotation": 0,
+      "zIndex": 5,
+      "opacity": 1,
+      "sourceObservationId": "text_3",
+      "confidence": 0.97,
+      "reviewRequired": false,
+      "bindTo": "slogan",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 84,
+        "referenceFontSize": 84,
+        "reportedFontSize": 84,
+        "fontSizeSource": "vision",
+        "fontWeight": 700,
+        "color": "#FFFFFF",
+        "textAlign": "center",
+        "lineHeight": 99,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "text_4",
+      "type": "text",
+      "role": "price",
+      "bbox": [
+        0.72,
+        0.72,
+        0.2,
+        0.1
+      ],
+      "rotation": 0,
+      "zIndex": 6,
+      "opacity": 1,
+      "sourceObservationId": "text_4",
+      "confidence": 0.99,
+      "reviewRequired": false,
+      "bindTo": "price",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 64,
+        "referenceFontSize": 64,
+        "reportedFontSize": 64,
+        "fontSizeSource": "vision",
+        "fontWeight": 700,
+        "color": "#000000",
+        "textAlign": "right",
+        "lineHeight": 76,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "text_5",
+      "type": "text",
+      "role": "logo",
+      "bbox": [
+        0.05,
+        0.86,
+        0.3,
+        0.1
+      ],
+      "rotation": 0,
+      "zIndex": 8,
+      "opacity": 1,
+      "sourceObservationId": "text_5",
+      "confidence": 0.98,
+      "reviewRequired": false,
+      "bindTo": "text_5",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 36,
+        "referenceFontSize": 36,
+        "reportedFontSize": 36,
+        "fontSizeSource": "vision",
+        "fontWeight": 700,
+        "color": "#000000",
+        "textAlign": "left",
+        "lineHeight": 42,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "text_6",
+      "type": "text",
+      "role": "footer",
+      "bbox": [
+        0.42,
+        0.87,
+        0.53,
+        0.09
+      ],
+      "rotation": 0,
+      "zIndex": 4,
+      "opacity": 1,
+      "sourceObservationId": "text_6",
+      "confidence": 0.95,
+      "reviewRequired": false,
+      "bindTo": "footer",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 20,
+        "referenceFontSize": 20,
+        "reportedFontSize": 20,
+        "fontSizeSource": "vision",
+        "fontWeight": 400,
+        "color": "#000000",
+        "textAlign": "left",
+        "lineHeight": 24,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "product",
+      "type": "image",
+      "role": "product",
+      "bbox": [
+        0.048863,
+        0.354274,
+        0.9,
+        0.46
+      ],
+      "rotation": 0,
+      "zIndex": 1,
+      "opacity": 1,
+      "sourceObservationId": "product",
+      "confidence": 0.99,
+      "reviewRequired": false,
+      "assetId": null,
+      "bindTo": "product",
+      "blur": 0,
+      "flipX": false,
+      "flipY": false
+    },
+    {
+      "id": "decoration_1",
+      "type": "image",
+      "role": "decoration",
+      "bbox": [
+        0.78,
+        0.12,
+        0.08,
+        0.06
+      ],
+      "rotation": 0,
+      "zIndex": 3,
+      "opacity": 1,
+      "sourceObservationId": "decoration_1",
+      "confidence": 0.95,
+      "reviewRequired": false,
+      "assetId": null,
+      "bindTo": null,
+      "blur": 0,
+      "flipX": false,
+      "flipY": false,
+      "slot": "decoration",
+      "description": "主标题右上角的装饰物",
+      "importance": "secondary"
+    },
+    {
+      "id": "decoration_2",
+      "type": "image",
+      "role": "decoration",
+      "bbox": [
+        0.28,
+        0.36,
+        0.1,
+        0.08
+      ],
+      "rotation": 0,
+      "zIndex": 2,
+      "opacity": 1,
+      "sourceObservationId": "decoration_2",
+      "confidence": 0.96,
+      "reviewRequired": false,
+      "assetId": null,
+      "bindTo": null,
+      "blur": 0,
+      "flipX": false,
+      "flipY": false,
+      "slot": "decoration",
+      "description": "主物体上方的主装饰物",
+      "importance": "primary"
+    },
+    {
+      "id": "manual_text_1796699120852",
+      "type": "text",
+      "role": "slogan",
+      "bbox": [
+        0.072211,
+        0.466264,
+        0.298986,
+        0.110736
+      ],
+      "rotation": 0,
+      "zIndex": 9,
+      "opacity": 1,
+      "sourceObservationId": "manual_text_1796699120852",
+      "confidence": 1,
+      "reviewRequired": false,
+      "bindTo": "slogan_10",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 84,
+        "referenceFontSize": 84,
+        "fontSizeSource": "template",
+        "fontWeight": 700,
+        "color": "#ffffff",
+        "textAlign": "center"
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "decoration_3",
+      "type": "image",
+      "role": "decoration",
+      "bbox": [
+        0.02197,
+        0.834733,
+        0.950758,
+        0.14495
+      ],
+      "rotation": 0,
+      "zIndex": 12,
+      "opacity": 1,
+      "sourceObservationId": "decoration_3",
+      "confidence": 1,
+      "reviewRequired": false,
+      "assetId": null,
+      "bindTo": null,
+      "blur": 0,
+      "flipX": false,
+      "flipY": false,
+      "slot": "decoration",
+      "description": "主物体下方的装饰物",
+      "importance": "secondary"
+    }
+  ],
+  "constraints": [
+    {
+      "target": "text_1",
+      "safeBBox": [
+        0.14,
+        0.08,
+        0.72,
+        0.27
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "text_2",
+      "safeBBox": [
+        0.328986,
+        0.037654,
+        0.34,
+        0.035188
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "text_3",
+      "safeBBox": [
+        0.658472,
+        0.462139,
+        0.277134,
+        0.12
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "text_4",
+      "safeBBox": [
+        0.72,
+        0.72,
+        0.2,
+        0.1
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "text_5",
+      "safeBBox": [
+        0.05,
+        0.86,
+        0.3,
+        0.1
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "text_6",
+      "safeBBox": [
+        0.42,
+        0.87,
+        0.53,
+        0.09
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "product",
+      "safeBBox": [
+        0.048863,
+        0.354274,
+        0.9,
+        0.46
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "decoration_1",
+      "safeBBox": [
+        0.78,
+        0.12,
+        0.08,
+        0.06
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "decoration_2",
+      "safeBBox": [
+        0.28,
+        0.36,
+        0.1,
+        0.08
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "manual_text_1796699120852",
+      "safeBBox": [
+        0.072211,
+        0.466264,
+        0.298986,
+        0.110736
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "decoration_3",
+      "safeBBox": [
+        0.02197,
+        0.834733,
+        0.950758,
+        0.14495
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    }
+  ],
+  "source": {
+    "analysisId": "7f20e14be083",
+    "imageId": "4907abd8f7a6"
+  },
+  "updatedAt": "2026-12-08T03:23:42.107712+00:00",
+  "createdAt": "2026-12-08T03:23:42.107712+00:00"
+}

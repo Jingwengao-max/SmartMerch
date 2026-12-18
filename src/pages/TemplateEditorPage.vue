@@ -31,6 +31,7 @@ const templateId = String(route.params.templateId ?? '')
 let savedSnapshot = ''
 
 const template = ref<PosterTemplate | null>(null)
+const readOnly = computed(() => Boolean(template.value?.builtin))
 const selectedLayerId = ref('')
 const loading = ref(true)
 const saving = ref(false)
@@ -830,7 +831,7 @@ async function load() {
 }
 
 async function save() {
-  if (!template.value || saving.value) return
+  if (!template.value || saving.value || readOnly.value) return
   saving.value = true
   error.value = ''
   message.value = ''
@@ -846,6 +847,7 @@ async function save() {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (readOnly.value) return
   const target = event.target
   if (target instanceof HTMLElement && target.matches('input, textarea, select, [contenteditable="true"]')) return
   if ((event.key === 'Delete' || event.key === 'Backspace') && selectedLayer.value) {
@@ -920,9 +922,10 @@ onBeforeUnmount(() => {
       <div class="flex items-center gap-3">
         <button class="btn-rect px-3 py-1.5 text-xs disabled:opacity-35" :disabled="!history.length" @click="undo">撤销</button>
         <button class="btn-rect px-3 py-1.5 text-xs disabled:opacity-35" :disabled="!future.length" @click="redo">重做</button>
+        <span v-if="readOnly" class="border border-sage/40 bg-sage/10 px-2 py-1 text-[10px] text-sage">系统内置 · 只读</span>
         <span v-if="message" class="text-xs text-sage">{{ message }}</span>
         <span v-if="error" class="max-w-md text-xs text-red-700">{{ error }}</span>
-        <button class="btn-cta px-4 py-2 text-xs" :disabled="saving || loading" @click="save">
+        <button v-if="!readOnly" class="btn-cta px-4 py-2 text-xs" :disabled="saving || loading" @click="save">
           {{ saving ? '保存中…' : '保存模板' }}
         </button>
       </div>
@@ -930,7 +933,11 @@ onBeforeUnmount(() => {
 
     <p v-if="loading" class="p-10 text-center text-sm text-ink-faint">正在加载模板…</p>
 
-    <main v-else-if="template" class="grid gap-6 p-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(380px,0.9fr)]">
+    <main
+      v-else-if="template"
+      class="grid gap-6 p-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(380px,0.9fr)]"
+      :class="readOnly ? 'pointer-events-none opacity-75' : ''"
+    >
       <section class="flex flex-col items-center gap-3">
         <div
           ref="posterRef"

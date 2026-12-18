@@ -166,6 +166,11 @@ export interface PosterAnalysis {
   schemaVersion?: number
   analysisId?: string
   imageId?: string
+  analysisMeta?: {
+    layerPriorityVersion?: number
+    layerOrderCustomized?: boolean
+    [key: string]: unknown
+  }
   canvas: { width: number; height: number }
   style?: Record<string, unknown>
   background?: Record<string, unknown>
@@ -178,6 +183,7 @@ export interface PosterTemplate {
   schemaVersion: number
   templateId: string
   name: string
+  builtin?: boolean
   canvas: { width: number; height: number }
   style: Record<string, unknown>
   background: Record<string, unknown>
@@ -192,6 +198,7 @@ export interface PosterTemplate {
 export interface PosterTemplateSummary {
   templateId: string
   name: string
+  builtin?: boolean
   canvas: { width: number; height: number }
   fieldCount: number
   layerCount: number

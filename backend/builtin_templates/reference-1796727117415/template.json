@@ -1,0 +1,676 @@
+{
+  "schemaVersion": 1,
+  "templateId": "reference-1796727117415",
+  "name": "复古风味",
+  "canvas": {
+    "width": 850,
+    "height": 1200
+  },
+  "style": {
+    "adjectives": [],
+    "category": "待确认",
+    "palette": [
+      "#f9d5d8",
+      "#c42b4a",
+      "#ffffff",
+      "#e8a7b5",
+      "#f0f0f0"
+    ],
+    "tone": "待确认",
+    "average": [
+      234,
+      195,
+      198
+    ],
+    "productColor": "#f69ba1"
+  },
+  "decorations": [
+    {
+      "id": "decoration_1",
+      "function": "装饰",
+      "kind": "装饰"
+    },
+    {
+      "id": "decoration_2",
+      "function": "版式几何装饰",
+      "kind": "几何图案"
+    }
+  ],
+  "background": {
+    "mode": "solid",
+    "color": "#ffffff",
+    "texture": "none",
+    "textureIntensity": 0.12,
+    "textureScale": 1.0
+  },
+  "fields": [
+    {
+      "key": "product",
+      "label": "商品图片",
+      "type": "image",
+      "required": true,
+      "maxChars": 0,
+      "maxLines": 0,
+      "replaceable": true
+    },
+    {
+      "key": "sellingPoint",
+      "label": "卖点",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "title",
+      "label": "主标题",
+      "type": "text",
+      "required": true,
+      "maxChars": 9,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "logo",
+      "label": "品牌/Logo",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "footer",
+      "label": "底部说明",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "sellingPoint_7",
+      "label": "卖点",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "sellingPoint_8",
+      "label": "卖点",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "sellingPoint_9",
+      "label": "卖点",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "sellingPoint_10",
+      "label": "卖点",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    },
+    {
+      "key": "slogan",
+      "label": "口号",
+      "type": "text",
+      "required": true,
+      "maxChars": 60,
+      "maxLines": 3,
+      "replaceable": true
+    }
+  ],
+  "layers": [
+    {
+      "id": "text_3",
+      "type": "text",
+      "role": "sellingPoint",
+      "bbox": [
+        0.467347,
+        0.180685,
+        0.15667,
+        0.067702
+      ],
+      "rotation": 23.6,
+      "zIndex": 12,
+      "opacity": 1,
+      "sourceObservationId": "text_3",
+      "confidence": 0.97,
+      "reviewRequired": false,
+      "bindTo": "sellingPoint",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 36,
+        "referenceFontSize": 36,
+        "fontSizeSource": "vision",
+        "preserveReferenceFontSize": true,
+        "fontWeight": 700,
+        "color": "#8a3a4a",
+        "textAlign": "center",
+        "writingMode": "horizontal",
+        "lineHeight": 42,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "text_2",
+      "type": "text",
+      "role": "title",
+      "bbox": [
+        0.03,
+        0.24,
+        0.47,
+        0.12
+      ],
+      "rotation": 0,
+      "zIndex": 11,
+      "opacity": 1,
+      "sourceObservationId": "text_2",
+      "confidence": 0.99,
+      "reviewRequired": false,
+      "bindTo": "title",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 96,
+        "referenceFontSize": 96,
+        "fontSizeSource": "vision",
+        "preserveReferenceFontSize": true,
+        "fontWeight": 700,
+        "color": "#8a3a4a",
+        "textAlign": "left",
+        "writingMode": "horizontal",
+        "lineHeight": 113,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "text_1",
+      "type": "text",
+      "role": "logo",
+      "bbox": [
+        0.13,
+        0.02,
+        0.2,
+        0.13
+      ],
+      "rotation": 0,
+      "zIndex": 10,
+      "opacity": 1,
+      "sourceObservationId": "text_1",
+      "confidence": 0.98,
+      "reviewRequired": false,
+      "bindTo": "logo",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 48,
+        "referenceFontSize": 48,
+        "fontSizeSource": "vision",
+        "preserveReferenceFontSize": true,
+        "fontWeight": 400,
+        "color": "#5a2a32",
+        "textAlign": "center",
+        "writingMode": "horizontal",
+        "lineHeight": 57,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "text_5",
+      "type": "text",
+      "role": "footer",
+      "bbox": [
+        0.03,
+        0.79,
+        0.29,
+        0.14
+      ],
+      "rotation": 0,
+      "zIndex": 9,
+      "opacity": 1,
+      "sourceObservationId": "text_5",
+      "confidence": 0.96,
+      "reviewRequired": false,
+      "bindTo": "footer",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 32,
+        "referenceFontSize": 32,
+        "fontSizeSource": "vision",
+        "preserveReferenceFontSize": true,
+        "fontWeight": 500,
+        "color": "#5a2a32",
+        "textAlign": "left",
+        "writingMode": "horizontal",
+        "lineHeight": 38,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "decoration_1",
+      "type": "image",
+      "role": "decoration",
+      "bbox": [
+        0.578262,
+        0.134452,
+        0.238182,
+        0.363473
+      ],
+      "rotation": 0,
+      "zIndex": 8,
+      "opacity": 1,
+      "sourceObservationId": "decoration_1",
+      "confidence": 0.94,
+      "reviewRequired": false,
+      "assetId": null,
+      "bindTo": null,
+      "blur": 0,
+      "flipX": false,
+      "flipY": false,
+      "slot": "decoration",
+      "description": "主物体上方的装饰物",
+      "importance": "secondary"
+    },
+    {
+      "id": "product",
+      "type": "image",
+      "role": "product",
+      "bbox": [
+        0.49,
+        0.497926,
+        0.39,
+        0.332074
+      ],
+      "rotation": 0,
+      "zIndex": 7,
+      "opacity": 1,
+      "sourceObservationId": "product",
+      "confidence": 0.99,
+      "reviewRequired": false,
+      "assetId": null,
+      "bindTo": "product",
+      "blur": 0,
+      "flipX": false,
+      "flipY": false
+    },
+    {
+      "id": "text_4",
+      "type": "text",
+      "role": "sellingPoint",
+      "bbox": [
+        0.020151,
+        0.388927,
+        0.33,
+        0.071153
+      ],
+      "rotation": 0,
+      "zIndex": 6,
+      "opacity": 0.3,
+      "sourceObservationId": "text_4",
+      "confidence": 0.95,
+      "reviewRequired": false,
+      "bindTo": "sellingPoint_7",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 72,
+        "referenceFontSize": 72,
+        "fontSizeSource": "vision",
+        "preserveReferenceFontSize": true,
+        "fontWeight": 700,
+        "color": "#e8a7b5",
+        "textAlign": "left",
+        "writingMode": "horizontal",
+        "lineHeight": 85,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "observation-copy-1796726944612-1",
+      "type": "text",
+      "role": "sellingPoint",
+      "bbox": [
+        0.020151,
+        0.480689,
+        0.33,
+        0.071153
+      ],
+      "rotation": 0,
+      "zIndex": 5,
+      "opacity": 0.3,
+      "sourceObservationId": "observation-copy-1796726944612-1",
+      "confidence": 0.95,
+      "reviewRequired": false,
+      "bindTo": "sellingPoint_8",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 72,
+        "referenceFontSize": 72,
+        "fontSizeSource": "vision",
+        "preserveReferenceFontSize": true,
+        "fontWeight": 700,
+        "color": "#e8a7b5",
+        "textAlign": "left",
+        "writingMode": "horizontal",
+        "lineHeight": 85,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "observation-copy-1796726952909-3",
+      "type": "text",
+      "role": "sellingPoint",
+      "bbox": [
+        0.020151,
+        0.663963,
+        0.33,
+        0.071153
+      ],
+      "rotation": 0,
+      "zIndex": 4,
+      "opacity": 0.3,
+      "sourceObservationId": "observation-copy-1796726952909-3",
+      "confidence": 0.95,
+      "reviewRequired": false,
+      "bindTo": "sellingPoint_9",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 72,
+        "referenceFontSize": 72,
+        "fontSizeSource": "vision",
+        "preserveReferenceFontSize": true,
+        "fontWeight": 700,
+        "color": "#e8a7b5",
+        "textAlign": "left",
+        "writingMode": "horizontal",
+        "lineHeight": 85,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "observation-copy-1796726948964-2",
+      "type": "text",
+      "role": "sellingPoint",
+      "bbox": [
+        0.020151,
+        0.568158,
+        0.33,
+        0.071153
+      ],
+      "rotation": 0,
+      "zIndex": 3,
+      "opacity": 0.3,
+      "sourceObservationId": "observation-copy-1796726948964-2",
+      "confidence": 0.95,
+      "reviewRequired": false,
+      "bindTo": "sellingPoint_10",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 72,
+        "referenceFontSize": 72,
+        "fontSizeSource": "vision",
+        "preserveReferenceFontSize": true,
+        "fontWeight": 700,
+        "color": "#e8a7b5",
+        "textAlign": "left",
+        "writingMode": "horizontal",
+        "lineHeight": 85,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "observation-copy-1796726973404-4",
+      "type": "text",
+      "role": "slogan",
+      "bbox": [
+        0.207426,
+        0.435365,
+        1.397424,
+        0.130718
+      ],
+      "rotation": -90,
+      "zIndex": 2,
+      "opacity": 0.3,
+      "sourceObservationId": "observation-copy-1796726973404-4",
+      "confidence": 0.95,
+      "reviewRequired": false,
+      "bindTo": "slogan",
+      "style": {
+        "fontId": "sans",
+        "fontSize": 120,
+        "referenceFontSize": 120,
+        "fontSizeSource": "template",
+        "preserveReferenceFontSize": true,
+        "fontWeight": 700,
+        "color": "#e8a7b5",
+        "textAlign": "left",
+        "writingMode": "horizontal",
+        "lineHeight": 85,
+        "letterSpacing": 0
+      },
+      "defaultText": ""
+    },
+    {
+      "id": "decoration_2",
+      "type": "image",
+      "role": "geometricPattern",
+      "bbox": [
+        0.28,
+        0,
+        0.72,
+        1
+      ],
+      "rotation": 0,
+      "zIndex": 1,
+      "opacity": 0.85,
+      "sourceObservationId": "decoration_2",
+      "confidence": 0.98,
+      "reviewRequired": false,
+      "assetId": null,
+      "bindTo": null,
+      "blur": 0,
+      "flipX": false,
+      "flipY": false,
+      "slot": "decoration",
+      "description": "主物体上方的主装饰物",
+      "importance": "primary"
+    }
+  ],
+  "constraints": [
+    {
+      "target": "text_3",
+      "safeBBox": [
+        0.467347,
+        0.180685,
+        0.15667,
+        0.067702
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "text_2",
+      "safeBBox": [
+        0.03,
+        0.24,
+        0.47,
+        0.12
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "text_1",
+      "safeBBox": [
+        0.13,
+        0.02,
+        0.2,
+        0.13
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "text_5",
+      "safeBBox": [
+        0.03,
+        0.79,
+        0.29,
+        0.14
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "decoration_1",
+      "safeBBox": [
+        0.578262,
+        0.134452,
+        0.238182,
+        0.363473
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "product",
+      "safeBBox": [
+        0.49,
+        0.497926,
+        0.39,
+        0.332074
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "text_4",
+      "safeBBox": [
+        0.020151,
+        0.388927,
+        0.33,
+        0.071153
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "observation-copy-1796726944612-1",
+      "safeBBox": [
+        0.020151,
+        0.480689,
+        0.33,
+        0.071153
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "observation-copy-1796726952909-3",
+      "safeBBox": [
+        0.020151,
+        0.663963,
+        0.33,
+        0.071153
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "observation-copy-1796726948964-2",
+      "safeBBox": [
+        0.020151,
+        0.568158,
+        0.33,
+        0.071153
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "observation-copy-1796726973404-4",
+      "safeBBox": [
+        0.207426,
+        0.435365,
+        1.397424,
+        0.130718
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    },
+    {
+      "target": "decoration_2",
+      "safeBBox": [
+        0.28,
+        0,
+        0.72,
+        1
+      ],
+      "minFontSize": 18,
+      "maxFontSize": 220,
+      "allowWrap": true,
+      "allowMove": false,
+      "priority": 10
+    }
+  ],
+  "source": {
+    "analysisId": "25c55695f8aa",
+    "imageId": "2c591bf39bfc"
+  },
+  "updatedAt": "2026-12-08T10:51:57.433221+00:00",
+  "createdAt": "2026-12-08T10:51:57.433221+00:00"
+}

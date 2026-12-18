@@ -13,6 +13,7 @@ from color_utils import (
     most_contrasting_color,
     rgb_tuple,
 )
+from layer_priority import LAYER_PRIORITY_VERSION, apply_layer_priority
 
 
 FIELD_LABELS = {
@@ -430,6 +431,23 @@ def compile_analysis(analysis: dict[str, Any],
     observations = analysis.get("observations")
     if not isinstance(observations, list) or not observations:
         raise ValueError("PosterAnalysis 至少需要一个观察元素。")
+    analysis_meta = analysis.get("analysisMeta")
+    raw_priority_version = (
+        analysis_meta.get("layerPriorityVersion")
+        if isinstance(analysis_meta, dict)
+        else 0
+    )
+    try:
+        priority_version = int(raw_priority_version or 0)
+    except (TypeError, ValueError):
+        priority_version = 0
+    if (
+        isinstance(analysis_meta, dict)
+        and priority_version >= LAYER_PRIORITY_VERSION
+        and not analysis_meta.get("layerOrderCustomized")
+    ):
+        observations = deepcopy(observations)
+        apply_layer_priority(observations)
 
     fields: list[dict[str, Any]] = []
     layers: list[dict[str, Any]] = []

@@ -20,6 +20,7 @@ from color_utils import (
     dominant_color,
     most_contrasting_color,
 )
+from layer_priority import LAYER_PRIORITY_VERSION, apply_layer_priority
 
 
 ANALYSIS_PROMPT = """你是海报版式分析器。只返回一个 JSON 对象，不要返回 Markdown。
@@ -489,6 +490,7 @@ def analyze_reference(path: Path) -> dict[str, Any]:
             "reviewRequired": float(item.get("confidence", 0.5) or 0.5) < 0.75,
         })
 
+    apply_layer_priority(observations)
     adjectives = [
         str(value).strip()[:20]
         for value in style.get("adjectives", [])
@@ -520,6 +522,8 @@ def analyze_reference(path: Path) -> dict[str, Any]:
             "sourceSize": [width, height],
             "visionSize": list(vision_size),
             "visionMaxEdge": max_edge,
+            "layerPriorityVersion": LAYER_PRIORITY_VERSION,
+            "layerOrderCustomized": False,
         },
         "decorations": decorations,
         "background": {

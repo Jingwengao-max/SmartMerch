@@ -122,6 +122,10 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
   >
     <!-- 步骤 0：上传 -->
     <div v-if="step === 0" class="w-full max-w-xl">
+      <p class="mb-4 flex items-baseline gap-1.5 text-xs leading-relaxed text-ink-soft">
+        <span class="shrink-0 font-mono text-[10px] font-semibold tracking-[0.16em] text-sage">TIP：</span>
+        <span>与物品色差较大的纯色背景有助于获得更精准的物品图</span>
+      </p>
       <div
         v-if="!state.image"
         class="flex flex-col items-center justify-center border border-dashed px-8 py-20 text-center transition-colors"
