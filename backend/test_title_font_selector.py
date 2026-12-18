@@ -56,7 +56,7 @@ class TitleFontSelectorTests(unittest.TestCase):
             title["referenceFontSize"],
         )
 
-    def test_horizontal_title_uses_fixed_rows_instead_of_single_character_column(self):
+    def test_horizontal_title_stays_readable_without_forced_rows(self):
         analysis = json.loads(
             (ROOT / "training" / "template_analysis_sample.json").read_text(
                 encoding="utf-8"
@@ -81,8 +81,8 @@ class TitleFontSelectorTests(unittest.TestCase):
             product_size=(400, 400),
         )
         title = next(item for item in document["elements"] if item["role"] == "title")
-        self.assertEqual(title["content"].splitlines(), ["冰萃随", "行杯"])
-        self.assertEqual(title["lineAlignments"], ["justify", "left"])
+        self.assertEqual(title["content"].replace("\n", ""), "冰萃随行杯")
+        self.assertTrue(all(item in {"justify", "left", "center", "right"} for item in title["lineAlignments"]))
         self.assertLess(title["fontSize"], title["referenceFontSize"])
 
     def test_reference_font_group_is_used_consistently_in_title_ranking(self):

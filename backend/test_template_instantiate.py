@@ -39,14 +39,14 @@ class TemplateInstantiateTests(unittest.TestCase):
         self.assertEqual(len(document["elements"]), 4)
 
         title = next(item for item in document["elements"] if item["id"] == "title")
-        self.assertEqual(title["content"], "冬日\n新品")
+        self.assertEqual(title["content"], "冬日新品")
         self.assertEqual((title["x"], title["y"]), (86, 86))
         self.assertEqual(title["fontFamily"], "serif")
         self.assertEqual(title["textAlign"], "center")
         self.assertEqual(title["opacity"], 0.85)
         self.assertEqual(title["referenceFontSize"], 108)
-        self.assertLess(title["fontSize"], title["referenceFontSize"])
-        self.assertEqual(title["lineAlignments"], ["justify", "justify"])
+        self.assertLessEqual(title["fontSize"], title["referenceFontSize"])
+        self.assertEqual(title["lineAlignments"], ["justify"])
         self.assertEqual(title["sourceContent"], "冬日新品")
         self.assertTrue(title["autoReflow"])
         self.assertEqual(title["preferredFontSize"], title["fontSize"])
@@ -240,7 +240,7 @@ class TemplateInstantiateTests(unittest.TestCase):
             document["typography"]["bodyFont"]["fontId"],
         )
 
-    def test_horizontal_title_uses_fixed_rows_and_fits_box(self):
+    def test_horizontal_title_fits_box_without_fixed_rows(self):
         document = instantiate_template(
             self.template,
             {
@@ -256,10 +256,7 @@ class TemplateInstantiateTests(unittest.TestCase):
             if item.get("id") == "title"
         )
         self.assertTrue(title["preserveReferenceFontSize"])
-        self.assertEqual(
-            [len(line) for line in title["content"].splitlines()],
-            [3, 3, 3],
-        )
+        self.assertEqual(title["content"], "桌面式智能摄像设备")
         self.assertTrue(text_box_report(title)["fits"])
 
     def test_manual_title_newlines_are_preserved_without_auto_justification(self):
@@ -331,7 +328,7 @@ class TemplateInstantiateTests(unittest.TestCase):
             {"x": 0.1, "y": 0.2, "width": 0.7, "height": 0.6},
         )
 
-    def test_longer_copy_keeps_fixed_title_distribution(self):
+    def test_longer_copy_stays_single_line_when_width_fits(self):
         document = instantiate_template(
             self.template,
             {
@@ -345,10 +342,7 @@ class TemplateInstantiateTests(unittest.TestCase):
         title = next(item for item in document["elements"] if item["id"] == "title")
         self.assertEqual(title["referenceFontSize"], 108)
         self.assertLessEqual(title["fontSize"], title["referenceFontSize"])
-        self.assertEqual(
-            [len(line) for line in title["content"].splitlines()],
-            [3, 3, 3],
-        )
+        self.assertEqual(title["content"], "桌面式智能摄像设备")
 
     def test_user_default_text_is_used_when_content_is_empty(self):
         title_layer = next(

@@ -484,39 +484,6 @@ def _visible_length(text: str) -> int:
     return len(re.sub(r"[\s\W_]+", "", text, flags=re.UNICODE))
 
 
-def _split_fixed_title(text: str) -> list[str]:
-    """Apply the fixed 1-9 character headline distribution."""
-    explicit_lines = [
-        line.strip()
-        for line in text.splitlines()
-        if line.strip()
-    ]
-    if len(explicit_lines) > 1 and sum(map(len, explicit_lines)) <= 9:
-        return explicit_lines
-    compact = re.sub(r"\s+", "", text)
-    target_counts = {
-        1: (1,),
-        2: (2,),
-        3: (3,),
-        4: (2, 2),
-        5: (3, 2),
-        6: (3, 3),
-        7: (4, 3),
-        8: (4, 4),
-        9: (3, 3, 3),
-    }
-    characters = list(compact[:9])
-    if not characters:
-        return []
-    counts = target_counts[len(characters)]
-    lines: list[str] = []
-    cursor = 0
-    for count in counts:
-        lines.append("".join(characters[cursor:cursor + count]))
-        cursor += count
-    return lines
-
-
 def _partition_semantic(tokens: list[str], max_lines: int, separator: str,
                         prefer_fewest_lines: bool = False,
                         max_line_chars: int | None = None) -> list[str]:
@@ -663,50 +630,109 @@ def _fit_flow_lines(lines: list[str], rect: tuple[int, int, int, int],
     return best_size, best_line_height
 
 
+def _title_lines_for_font(
+    text: str,
+    font,
+    max_width: float,
+    explicit_lines: list[str] | None = None,
+) -> list[str]:
+    """Wrap a title by actual pixel width; never apply fixed row counts."""
+    if explicit_lines is not None:
+        return explicit_lines
+    compact = re.sub(r"\s+", "", text)[:9]
+    if not compact:
+        return []
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    lines = _wrap_pixels(
+        compact,
+        font,
+        int(max_width),
+        max_lines=9,
+    ).splitlines()
+    if len(lines) <= 1:
+        return lines
+    characters = list(compact)
+    base, extra = divmod(len(characters), len(lines))
+    if base <= 0:
+        return lines
+    counts = [base + (1 if index < extra else 0) for index in range(len(lines))]
+    balanced: list[str] = []
+    cursor = 0
+    for count in counts:
+        balanced.append("".join(characters[cursor:cursor + count]))
+        cursor += count
+    if all(probe.textlength(line, font=font) <= max_width for line in balanced):
+        return balanced
+    return lines
+
+
 def layout_fixed_title(text: str, frame_width: int, start: int = 420,
                        minimum: int = 100, weight: int = 900,
                        family: str | None = "hei", max_height: int = 752,
                        line_height_ratio: float = 1.08,
                        two_line_height_ratio: float = 1.18) -> dict[str, Any]:
-    """Lay out a title independently from the full poster pipeline."""
-    manual_lines = len([
-        line for line in text.splitlines() if line.strip()
-    ]) > 1
+    """Lay out a title by available frame width without fixed row counts."""
+    manual_lines = [
+        line.strip() for line in text.splitlines() if line.strip()
+    ]
+    manual_mode = len(manual_lines) > 1
     compact = re.sub(r"\s+", "", text)[:9]
-    lines = (
-        [line.strip() for line in text.splitlines() if line.strip()]
-        if manual_lines
-        else _split_fixed_title(compact)
-    )
-    if not lines:
+    if not compact and not manual_mode:
         return {
             "content": "", "lines": [], "fontSize": minimum,
             "lineHeight": 0, "lineSpacings": [], "lineAlignments": [],
         }
-    rect = (0, 0, frame_width, max_height)
-    effective_ratio = two_line_height_ratio if len(lines) == 2 else line_height_ratio
-    font_size, line_height = _fit_flow_lines(
-        lines, rect, start, minimum, weight, family,
-        frame_width, max_height, effective_ratio,
-    )
-    measure_font = load_font(font_size, weight, family)
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    usable_width = frame_width * 0.96
+
+    def layout_at(size: int) -> tuple[list[str], int, int, float]:
+        font = load_font(size, weight, family)
+        wrapped = _title_lines_for_font(
+            text,
+            font,
+            usable_width,
+            explicit_lines=manual_lines if manual_mode else None,
+        )
+        if not wrapped:
+            return [], 0, 0, 0.0
+        ratio = two_line_height_ratio if len(wrapped) == 2 else line_height_ratio
+        line_height = max(size, round(size * ratio))
+        block_height = (len(wrapped) - 1) * line_height + size
+        widest = max(probe.textlength(line, font=font) for line in wrapped)
+        return wrapped, line_height, block_height, widest
+
+    minimum_size = max(1, minimum)
+    best_size = minimum_size
+    best_lines, line_height, _, _ = layout_at(minimum_size)
+    for size in range(max(minimum_size, start), minimum_size - 1, -1):
+        wrapped, candidate_line_height, block_height, widest = layout_at(size)
+        if wrapped and widest <= usable_width and block_height <= max_height:
+            best_size = size
+            best_lines = wrapped
+            line_height = candidate_line_height
+            break
+    if not best_lines:
+        return {
+            "content": "", "lines": [], "fontSize": minimum,
+            "lineHeight": 0, "lineSpacings": [], "lineAlignments": [],
+        }
+    measure_font = load_font(best_size, weight, family)
     line_spacings = []
-    line_alignments = ["justify"] * len(lines)
-    for line in lines:
+    line_alignments = ["justify"] * len(best_lines)
+    for line in best_lines:
         gaps = max(1, len(line) - 1)
         line_width = probe.textlength(line, font=measure_font)
         line_spacings.append(round(max(0.0, (frame_width - line_width) / gaps), 2))
-    if manual_lines:
-        line_spacings = [0.0] * len(lines)
+    if manual_mode:
+        line_spacings = [0.0] * len(best_lines)
         line_alignments = []
-    elif len(lines) == 2 and len(compact) in {5, 7}:
+    elif len(best_lines) == 2 and len(compact) in {5, 7}:
         line_alignments[1] = "left"
         line_spacings[1] = 0.0
     return {
-        "content": "\n".join(lines),
-        "lines": lines,
-        "fontSize": font_size,
+        "content": "\n".join(best_lines),
+        "lines": best_lines,
+        "fontSize": best_size,
         "lineHeight": line_height,
         "lineSpacings": line_spacings,
         "lineAlignments": line_alignments,

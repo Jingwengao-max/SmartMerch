@@ -222,105 +222,116 @@ def _fit_reference_text(content: str, bbox: tuple[int, int, int, int],
     )
 
 
-def _fixed_title_lines(content: str) -> list[str]:
-    """Split a 1-9 character horizontal title into fixed balanced rows."""
-    explicit_lines = [
-        line.strip()
-        for line in content.splitlines()
-        if line.strip()
-    ]
-    if len(explicit_lines) > 1:
-        # Manual newlines are explicit user intent and must never be rewritten
-        # into the automatic title distribution.
+def _wrap_title_lines(
+    content: str,
+    draw: ImageDraw.ImageDraw,
+    font: Any,
+    max_width: float,
+    explicit_lines: list[str] | None = None,
+) -> list[str]:
+    """Wrap a title only when the actual frame width requires it."""
+    if explicit_lines is not None:
         return explicit_lines
     compact = re.sub(r"\s+", "", content)[:9]
-    counts = {
-        1: (1,),
-        2: (2,),
-        3: (3,),
-        4: (2, 2),
-        5: (3, 2),
-        6: (3, 3),
-        7: (4, 3),
-        8: (4, 4),
-        9: (3, 3, 3),
-    }
     if not compact:
         return []
-    rows: list[str] = []
+    lines = _wrap_text(compact, draw, font, int(max_width), 0.0)
+    if len(lines) <= 1:
+        return lines
+    characters = list(compact)
+    base, extra = divmod(len(characters), len(lines))
+    if base <= 0:
+        return lines
+    counts = [base + (1 if index < extra else 0) for index in range(len(lines))]
+    balanced: list[str] = []
     cursor = 0
-    for count in counts[len(compact)]:
-        rows.append(compact[cursor:cursor + count])
+    for count in counts:
+        balanced.append("".join(characters[cursor:cursor + count]))
         cursor += count
-    return rows
+    if all(draw.textlength(line, font=font) <= max_width for line in balanced):
+        return balanced
+    return lines
 
 
-def _fit_fixed_title_layout(
+def _fit_title_layout(
     content: str,
     bbox: tuple[int, int, int, int],
     style: dict[str, Any],
     font_id: str,
 ) -> tuple[str, int, int, float, list[float], list[str]]:
-    """Fit balanced rows by maximizing font size, then distribute spacing."""
+    """Fit a title naturally within the frame without fixed row counts."""
     _, _, width, height = bbox
-    manual_lines = len([
+    manual_lines = [
         line for line in content.splitlines() if line.strip()
-    ]) > 1
-    lines = _fixed_title_lines(content)
-    if not lines:
-        return "", 8, 10, 0.0, [], []
+    ]
+    manual_mode = len(manual_lines) > 1
     weight = int(style.get("fontWeight", 400))
     reference_size = max(
         8,
         int(style.get("referenceFontSize", style.get("fontSize", 40))),
     )
-    line_ratio = 1.18 if len(lines) == 2 else 1.08
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     usable_width = max(1.0, width * 0.98)
     usable_height = max(1.0, height * 0.98)
 
-    def line_height_for(size: int) -> int:
-        return max(size, round(size * line_ratio))
-
-    def fits(size: int) -> bool:
+    def layout_at(size: int) -> tuple[list[str], int, int, float]:
         font = load_font(size, weight, font_id)
-        line_height = line_height_for(size)
-        block_height = (len(lines) - 1) * line_height + size
-        return (
-            block_height <= usable_height
-            and max(probe.textlength(line, font=font) for line in lines)
-            <= usable_width
+        lines = _wrap_title_lines(
+            content,
+            probe,
+            font,
+            usable_width,
+            explicit_lines=manual_lines if manual_mode else None,
         )
+        if not lines:
+            return [], 0, 0, 0.0
+        line_height = max(
+            size,
+            round(size * (1.18 if len(lines) == 2 else 1.08)),
+        )
+        block_height = (len(lines) - 1) * line_height + size
+        widest = max(probe.textlength(line, font=font) for line in lines)
+        return lines, line_height, block_height, widest
 
-    low, high = 8, reference_size
     best_size = 8
+    best_lines, best_line_height, _, _ = layout_at(best_size)
+    if not best_lines:
+        return "", 8, 10, 0.0, [], []
+    low, high = best_size, max(best_size, reference_size)
     while low <= high:
         middle = (low + high) // 2
-        if fits(middle):
+        lines, line_height, block_height, widest = layout_at(middle)
+        if lines and widest <= usable_width and block_height <= usable_height:
             best_size = middle
+            best_lines = lines
+            best_line_height = line_height
             low = middle + 1
         else:
             high = middle - 1
-    while best_size > 8 and not fits(best_size):
-        best_size -= 1
 
     font = load_font(best_size, weight, font_id)
-    line_height = line_height_for(best_size)
     spacings: list[float] = []
-    alignments = ["justify"] * len(lines)
-    for line in lines:
+    alignments = ["justify"] * len(best_lines)
+    for line in best_lines:
         gaps = max(1, len(line) - 1)
         line_width = probe.textlength(line, font=font)
         spacings.append(round(max(0.0, (width - line_width) / gaps), 2))
-    if manual_lines:
+    if manual_mode:
         # Explicit newlines keep their authored layout and do not trigger
         # automatic per-line justification.
-        spacings = [0.0] * len(lines)
-        alignments = [str(style.get("textAlign", "left"))] * len(lines)
-    elif len(lines) == 2 and len(re.sub(r"\s+", "", content)) in {5, 7}:
+        spacings = [0.0] * len(best_lines)
+        alignments = [str(style.get("textAlign", "left"))] * len(best_lines)
+    elif len(best_lines) == 2 and len(re.sub(r"\s+", "", content)) in {5, 7}:
         alignments[1] = "left"
         spacings[1] = 0.0
-    return "\n".join(lines), best_size, line_height, 0.0, spacings, alignments
+    return (
+        "\n".join(best_lines),
+        best_size,
+        best_line_height,
+        0.0,
+        spacings,
+        alignments,
+    )
 
 
 def _select_title_font(content: str, bbox: tuple[int, int, int, int],
@@ -364,7 +375,7 @@ def _select_title_font(content: str, bbox: tuple[int, int, int, int],
                 spacing,
                 spacings,
                 alignments,
-            ) = _fit_fixed_title_layout(content, bbox, trial_style, font_id)
+            ) = _fit_title_layout(content, bbox, trial_style, font_id)
         effective_size = font_size
         style_result = score_title_font(
             font_id,
@@ -546,7 +557,7 @@ def instantiate_template(template: dict[str, Any], content: dict[str, Any], *,
                         fitted_spacing,
                         fitted_line_spacings,
                         fitted_line_alignments,
-                    ) = _fit_fixed_title_layout(
+                    ) = _fit_title_layout(
                         raw_content,
                         (x, y, width, height),
                         style,

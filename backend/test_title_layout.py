@@ -5,31 +5,22 @@ import unittest
 from PIL import Image, ImageDraw
 
 from ai_copywriter import _validate
-from learned_layout import _semantic_tokens, _split_fixed_title, layout_fixed_title, load_models_for
+from learned_layout import _semantic_tokens, layout_fixed_title, load_models_for
 from layout_engine import load_font
 from style_specs import get_style_spec
 
 
 class TitleLayoutTests(unittest.TestCase):
-    def test_fixed_distribution(self):
-        expected = {
-            1: [1],
-            2: [2],
-            3: [3],
-            4: [2, 2],
-            5: [3, 2],
-            6: [3, 3],
-            7: [4, 3],
-            8: [4, 4],
-            9: [3, 3, 3],
-        }
-        source = "桌面式智能摄像设备"
-        for length, counts in expected.items():
-            with self.subTest(length=length):
-                title = source[:length]
-                lines = _split_fixed_title(title)
-                self.assertEqual([len(line) for line in lines], counts)
-                self.assertEqual("".join(lines), title)
+    def test_wide_frame_keeps_title_on_one_line(self):
+        layout = layout_fixed_title(
+            "经典留声机",
+            frame_width=720,
+            start=108,
+            minimum=40,
+            max_height=133,
+        )
+        self.assertEqual(layout["lines"], ["经典留声机"])
+        self.assertEqual(layout["content"], "经典留声机")
 
     def test_layout_keeps_font_size_and_fills_json_frame(self):
         frame_width = 830
@@ -61,7 +52,7 @@ class TitleLayoutTests(unittest.TestCase):
                     self.assertAlmostEqual(span, frame_width, delta=2)
                 if len(layout["lines"]) == 2:
                     self.assertGreaterEqual(layout["lineHeight"] / layout["fontSize"], 1.17)
-                if len(title) in {5, 7}:
+                if len(layout["lines"]) == 2 and len(title) in {5, 7}:
                     self.assertEqual(layout["lineAlignments"], ["justify", "left"])
                 else:
                     self.assertTrue(all(item == "justify" for item in layout["lineAlignments"]))
