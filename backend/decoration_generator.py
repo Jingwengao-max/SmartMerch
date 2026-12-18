@@ -377,6 +377,35 @@ def _remove_detached_alpha_artifacts(image: Image.Image) -> tuple[Image.Image, i
     return cleaned, removed_pixels
 
 
+def _keep_largest_alpha_component(image: Image.Image) -> tuple[Image.Image, int, int]:
+    """Keep only the largest connected visible foreground component."""
+    import numpy as np
+    from scipy import ndimage
+
+    rgba = image.convert("RGBA")
+    pixels = np.asarray(rgba, dtype=np.uint8).copy()
+    visible = pixels[..., 3] > 0
+    labels, count = ndimage.label(
+        visible,
+        structure=np.ones((3, 3), dtype=np.uint8),
+    )
+    if count <= 1:
+        return rgba, 0, int(count)
+    areas = np.bincount(labels.ravel())
+    areas[0] = 0
+    main_label = int(np.argmax(areas))
+    keep = labels == main_label
+    removed_pixels = int(np.count_nonzero(visible & ~keep))
+    if removed_pixels == 0:
+        return rgba, 0, int(count)
+    pixels[~keep, 3] = 0
+    cleaned = Image.fromarray(pixels, mode="RGBA")
+    bounds = cleaned.getchannel("A").getbbox()
+    if bounds:
+        cleaned = cleaned.crop(bounds)
+    return cleaned, removed_pixels, int(count)
+
+
 def _generation_prompt(
     prompt: str,
     palette: list[str],
@@ -410,38 +439,33 @@ def _generation_prompt(
     ])
     product = slot.get("product") if isinstance(slot.get("product"), dict) else {}
     spec = {
-        "最高优先级约束": [
-            DECORATION_NO_TEXT_GUARD,
-            "背景必须完全空白且均匀，主体周围不能有任何图形、字符、标注或排版元素。",
-        ],
-        "主体": {
-            "内容": str(slot.get("subjectPrompt") or prompt)[:360],
-            "类型": kind or "未指定",
+        "subject": {
+            "content": str(slot.get("subjectPrompt") or prompt)[:360],
+            "kind": kind or "unspecified",
         },
-        "风格": str(slot.get("visualStyle", "")).strip() or "未指定",
-        "商品": {
-            "名称": str(product.get("name", "未提供")),
-            "轮廓": str(product.get("shape", "未知")),
-            "主色RGB": product.get("mainColorRgb", []),
+        "style": str(slot.get("visualStyle", "")).strip() or "unspecified",
+        "product": {
+            "name": str(product.get("name", "unspecified")),
+            "shape": str(product.get("shape", "unknown")),
+            "main_color_rgb": product.get("mainColorRgb", []),
         },
-        "装饰位置": {
-            "区域": str(slot.get("position", "")),
-            "主次": str(slot.get("importance", "secondary")),
+        "placement": {
+            "region": str(slot.get("position", "")),
+            "importance": str(slot.get("importance", "secondary")),
         },
-        "槽位尺寸": {
-            "宽": int(round(float(slot.get("width", 1)))),
-            "高": int(round(float(slot.get("height", 1)))),
-            "宽高比": round(float(aspect), 4),
+        "slot_size": {
+            "width": int(round(float(slot.get("width", 1)))),
+            "height": int(round(float(slot.get("height", 1)))),
+            "aspect_ratio": round(float(aspect), 4),
         },
-        "硬性要求": requirements,
-        "参考配色": {
-            "颜色": palette[:5],
-            "来源": "模板解析得到的配色",
-        },
+        "hard_requirements": requirements,
+        "palette": palette[:5],
     }
     return (
         DECORATION_NO_TEXT_GUARD
-        + " 严格按以下 JSON 规格生成一张独立装饰素材：\n"
+        + " 以下 JSON 只用于描述生成参数，不是画面文案；严禁把任何键名、标签、数字、"
+          "色块、色卡或参数文字画进图片。palette 只用于协调主体配色。"
+          "严格按以下 JSON 规格生成一张独立装饰素材：\n"
         + json.dumps(spec, ensure_ascii=False, indent=2)
     )
 
@@ -826,10 +850,13 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
         )
         timings["validationFinishedAt"] = _utc_now()
         if validation.get("hardFailure") and validation.get("hasText"):
-            salvaged, removed_pixels = _remove_detached_alpha_artifacts(prepared)
+            salvaged, removed_pixels, component_count = _keep_largest_alpha_component(
+                prepared
+            )
             if removed_pixels:
                 slot["_lastSalvage"] = {
-                    "strategy": "remove-detached-text-components",
+                    "strategy": "keep-largest-alpha-component",
+                    "componentsBefore": component_count,
                     "removedPixels": removed_pixels,
                     "before": validation,
                 }

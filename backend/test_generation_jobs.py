@@ -1,5 +1,8 @@
+import tempfile
 import unittest
+from pathlib import Path
 
+import generation_jobs
 from generation_jobs import complete, create, event, fail, get
 
 
@@ -23,6 +26,26 @@ class GenerationJobsTests(unittest.TestCase):
         fail("job-fail", "生成失败")
         self.assertEqual(get("job-fail")["status"], "failed")
         self.assertEqual(get("job-fail")["error"], "生成失败")
+
+    def test_persists_progress_and_reloads_from_disk_after_restart(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "generation_job.json"
+            create("job-persist", persist_path=path)
+            event("job-persist", "正在生成", key="decor", status="running")
+            complete(
+                "job-persist",
+                {"jobId": "job-persist", "document": {"elements": []}},
+            )
+            self.assertTrue(path.is_file())
+
+            generation_jobs._JOBS.pop("job-persist", None)
+            generation_jobs._PERSIST_PATHS.pop("job-persist", None)
+            restored = get("job-persist", persist_path=path)
+
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored["status"], "completed")
+        self.assertEqual(restored["result"]["jobId"], "job-persist")
+        self.assertEqual(restored["events"][0]["message"], "正在生成")
 
 
 if __name__ == "__main__":

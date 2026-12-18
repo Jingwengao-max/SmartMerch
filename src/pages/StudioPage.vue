@@ -18,6 +18,7 @@ const {
   selectDynamicTemplate,
   suspendForTemplateEdit,
   consumeTemplateEditResume,
+  resumePendingGeneration,
 } = useStudio()
 const works = useWorks()
 
@@ -34,10 +35,13 @@ onMounted(async () => {
     reset()
     await loadSavedWork(pending)
   } else if (!resume) {
-    reset()
     const requestedTemplate = route.query.template
-    if (typeof requestedTemplate === 'string' && requestedTemplate) {
-      await selectDynamicTemplate(requestedTemplate)
+    const resumed = await resumePendingGeneration()
+    if (!resumed) {
+      reset()
+      if (typeof requestedTemplate === 'string' && requestedTemplate) {
+        await selectDynamicTemplate(requestedTemplate)
+      }
     }
   }
   window.addEventListener('paste', onPaste)

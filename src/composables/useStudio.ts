@@ -73,6 +73,31 @@ export const styles: Style[] = [
 ]
 
 export const genSteps = ['识别商品主体', '寻找视觉方向', '生成场景', '完成排版']
+const PENDING_GENERATION_KEY = 'smartmerch.pendingGenerationJob'
+
+function rememberPendingGeneration(jobId: string) {
+  try {
+    window.sessionStorage.setItem(PENDING_GENERATION_KEY, jobId)
+  } catch {
+    // Session storage may be unavailable in private browsing modes.
+  }
+}
+
+function readPendingGeneration() {
+  try {
+    return window.sessionStorage.getItem(PENDING_GENERATION_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+function clearPendingGeneration() {
+  try {
+    window.sessionStorage.removeItem(PENDING_GENERATION_KEY)
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 const state = reactive({
   sourceFile: null as File | null,
@@ -153,6 +178,7 @@ const canNext = computed(() => {
 
 async function setFile(file: File) {
   if (!file?.type.startsWith('image/')) return
+  clearPendingGeneration()
   if (state.image?.startsWith('blob:')) URL.revokeObjectURL(state.image)
   if (state.originalImage.startsWith('blob:')) URL.revokeObjectURL(state.originalImage)
   // 替换商品图 = 开始新创作：断开与旧作品的关联。
@@ -461,6 +487,45 @@ function updateEditorDocument(document: PosterDocument) {
   state.docVersion++
 }
 
+function applyDynamicGenerationResult(result: {
+  jobId: string
+  document: PosterDocument
+  previewUrl: string
+}) {
+  state.jobId = result.jobId
+  state.candidates = [{
+    ...result.document,
+    previewUrl: assetUrl(result.previewUrl),
+    backgroundProvider: 'template-instantiator',
+  }]
+  state.selectedCandidateIndex = 0
+  state.editorDocument = JSON.parse(JSON.stringify(result.document)) as PosterDocument
+  state.candidateDocVersion = ++state.docVersion
+  state.generated = true
+  state.genStep = genSteps.length - 1
+}
+
+async function waitForDynamicGeneration(jobId: string, generation: number) {
+  while (true) {
+    if (state.editGeneration !== generation) return
+    const job = await fetchGenerationJob(jobId)
+    if (state.editGeneration !== generation) return
+    state.generationEvents = job.events
+    state.jobId = jobId
+    if (job.status === 'failed') {
+      clearPendingGeneration()
+      throw new Error(job.error || '模板生成失败。')
+    }
+    if (job.status !== 'completed' || !job.result) {
+      await new Promise((resolve) => window.setTimeout(resolve, 650))
+      continue
+    }
+    applyDynamicGenerationResult(job.result)
+    clearPendingGeneration()
+    return
+  }
+}
+
 async function startGenerate() {
   if (state.generating || !state.sourceFile || !state.style || !hasCopy.value) return
   const generation = state.editGeneration
@@ -484,33 +549,8 @@ async function startGenerate() {
         content: { ...state.copy },
       })
       state.jobId = started.jobId
-      let terminal = false
-      while (!terminal) {
-        if (!isCurrent()) return
-        const job = await fetchGenerationJob(started.jobId)
-        if (!isCurrent()) return
-        state.generationEvents = job.events
-        if (job.status === 'failed') {
-          throw new Error(job.error || '模板生成失败。')
-        }
-        if (job.status !== 'completed' || !job.result) {
-          await new Promise((resolve) => window.setTimeout(resolve, 650))
-          continue
-        }
-        const result = job.result
-        state.jobId = result.jobId
-        state.candidates = [{
-          ...result.document,
-          previewUrl: assetUrl(result.previewUrl),
-          backgroundProvider: 'template-instantiator',
-        }]
-        state.selectedCandidateIndex = 0
-        state.editorDocument = JSON.parse(JSON.stringify(result.document)) as PosterDocument
-        state.candidateDocVersion = ++state.docVersion
-        state.generated = true
-        state.genStep = genSteps.length - 1
-        terminal = true
-      }
+      rememberPendingGeneration(started.jobId)
+      await waitForDynamicGeneration(started.jobId, generation)
       return
     }
     const result = await generatePosters({
@@ -538,7 +578,32 @@ async function startGenerate() {
   }
 }
 
+async function resumePendingGeneration(): Promise<boolean> {
+  const jobId = readPendingGeneration()
+  if (!jobId || state.generating) return false
+  const generation = state.editGeneration
+  state.generating = true
+  state.generated = false
+  state.error = ''
+  state.generationEvents = []
+  state.jobId = jobId
+  step.value = 3
+  try {
+    await waitForDynamicGeneration(jobId, generation)
+    return true
+  } catch (error) {
+    if (state.editGeneration !== generation) return false
+    clearPendingGeneration()
+    state.error = error instanceof Error ? error.message : '恢复生成任务失败。'
+    if (!state.sourceFile) step.value = 0
+    return false
+  } finally {
+    if (state.editGeneration === generation) state.generating = false
+  }
+}
+
 function reset() {
+  clearPendingGeneration()
   if (state.image?.startsWith('blob:')) URL.revokeObjectURL(state.image)
   if (state.originalImage.startsWith('blob:')) URL.revokeObjectURL(state.originalImage)
   state.editingWorkId = null
@@ -585,6 +650,7 @@ function consumePendingOpenWork(): WorkDetail | null {
 }
 
 async function loadSavedWork(detail: WorkDetail) {
+  clearPendingGeneration()
   state.editGeneration++
   state.editingWorkId = detail.id
   const document = JSON.parse(JSON.stringify(detail.document)) as PosterDocument
@@ -640,7 +706,7 @@ export function useStudio() {
     setFile, next, back, goTo, applyCopywriting, generateCopySuggestions, translateName,
     applyManualCutout,
     refineCopywriting, selectCandidate, textValue, setText, listValue, setList,
-    updateEditorDocument, startGenerate, reset,
+    updateEditorDocument, startGenerate, resumePendingGeneration, reset,
     loadSavedWork, setPendingOpenWork, consumePendingOpenWork,
     suspendForTemplateEdit, consumeTemplateEditResume,
   }

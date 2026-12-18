@@ -67,7 +67,10 @@ from services.asset_access import (
     require_upload_job,
     require_work_owner,
 )
-from services.job_concurrency import limit_image_jobs
+from services.job_concurrency import (
+    background_generation_slot,
+    limit_image_jobs,
+)
 
 
 def _load_local_env() -> None:
@@ -438,14 +441,44 @@ def update_poster_template(template_id: str, payload: dict[str, Any]):
 
 @app.get("/api/generation-jobs/{job_id}")
 def generation_job_status(job_id: str, request: Request):
-    require_job(GENERATED_DIR / "template_jobs" / job_id, request)
-    job = get_generation_job(job_id)
+    job_dir = GENERATED_DIR / "template_jobs" / job_id
+    require_job(job_dir, request)
+    job = get_generation_job(
+        job_id,
+        persist_path=job_dir / "generation_job.json",
+    )
     if job is None:
         raise HTTPException(404, "找不到生成任务。")
     return job
 
 
-def _run_async_dynamic_generation(
+def _run_async_dynamic_generation(*args: Any) -> None:
+    job_id = str(args[0]) if args else ""
+    slots = background_generation_slot()
+    waited = False
+    if not slots.acquire(blocking=False):
+        waited = True
+        generation_job_event(
+            job_id,
+            "正在排队等待生成资源",
+            key="queue",
+            status="running",
+        )
+        slots.acquire()
+    try:
+        if waited:
+            generation_job_event(
+                job_id,
+                "已获得生成资源，开始生成",
+                key="queue",
+                status="done",
+            )
+        _run_async_dynamic_generation_inner(*args)
+    finally:
+        slots.release()
+
+
+def _run_async_dynamic_generation_inner(
     job_id: str,
     template_id: str,
     template: dict[str, Any],
@@ -735,7 +768,10 @@ def generate_from_dynamic_template_async(
     create_job(job_dir, request, response)
     source = job_dir / f"source{suffix}"
     source.write_bytes(image.file.read())
-    create_generation_job(job_id)
+    create_generation_job(
+        job_id,
+        persist_path=job_dir / "generation_job.json",
+    )
     threading.Thread(
         target=_run_async_dynamic_generation,
         args=(

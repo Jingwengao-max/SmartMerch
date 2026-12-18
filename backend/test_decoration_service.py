@@ -13,6 +13,7 @@ from decoration_generator import (
     DECORATION_PROMPT_GUARD,
     _generation_prompt,
     _has_transparent_corners,
+    _keep_largest_alpha_component,
     _prepare_image,
     _remove_background_with_model,
     _remove_detached_alpha_artifacts,
@@ -103,6 +104,18 @@ class DecorationServiceTests(unittest.TestCase):
         cleaned, removed = _remove_detached_alpha_artifacts(image)
         self.assertGreater(removed, 0)
         self.assertLess(cleaned.height, 300)
+
+    def test_keep_largest_alpha_component_discards_smaller_components(self):
+        image = Image.new("RGBA", (300, 200), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((10, 20, 149, 179), fill=(120, 80, 60, 255))
+        draw.rectangle((220, 20, 279, 79), fill=(20, 20, 20, 255))
+        cleaned, removed, count = _keep_largest_alpha_component(image)
+        self.assertEqual(count, 2)
+        self.assertGreater(removed, 0)
+        self.assertEqual(cleaned.size, (140, 160))
+        visible = sum(1 for value in cleaned.getchannel("A").get_flattened_data() if value > 0)
+        self.assertEqual(visible, 140 * 160)
         self.assertIsNotNone(cleaned.getchannel("A").getbbox())
 
     def test_failed_slots_are_left_empty(self):
@@ -252,15 +265,12 @@ class DecorationServiceTests(unittest.TestCase):
             1.0,
         )
         spec = json.loads(prompt_text.split("\n", 1)[1])
-        requirements = "\n".join(spec["硬性要求"])
+        requirements = "\n".join(spec["hard_requirements"])
         self.assertIn("画面文字数量必须严格为 0", prompt_text)
         self.assertIn("禁止出现任何汉字、英文字母、数字、标点", prompt_text)
         self.assertIn("严禁把素材画成海报", prompt_text)
         self.assertIn("植物图鉴", prompt_text)
-        self.assertEqual(
-            spec["最高优先级约束"][0],
-            DECORATION_NO_TEXT_GUARD,
-        )
+        self.assertIn(DECORATION_NO_TEXT_GUARD, spec["hard_requirements"])
         self.assertIn("背景只能是一个与主体明显区分的均匀纯色", requirements)
         self.assertNotIn("细线必须连续", requirements)
         self.assertNotIn("镂空和网眼内部保持为同一背景色", requirements)
@@ -268,10 +278,9 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertIn("投影、倒影", requirements)
         self.assertNotIn("#00FF00", prompt_text)
         self.assertNotIn("画面主题", spec)
-        self.assertEqual(
-            spec["参考配色"]["来源"],
-            "模板解析得到的配色",
-        )
+        self.assertEqual(spec["palette"], ["#c64c22", "#6f2416", "#f7f0df"])
+        self.assertNotIn("参考配色", prompt_text)
+        self.assertIn("严禁把任何键名、标签、数字", prompt_text)
 
     def test_geometric_pattern_prompt_requires_closed_uniform_filled_area(self):
         prompt_text = _generation_prompt(
@@ -281,7 +290,7 @@ class DecorationServiceTests(unittest.TestCase):
             kind="几何图案",
         )
         spec = json.loads(prompt_text.split("\n", 1)[1])
-        requirements = "\n".join(spec["硬性要求"])
+        requirements = "\n".join(spec["hard_requirements"])
         self.assertIn("封闭、有面积、颜色统一填充的几何图形", requirements)
         self.assertNotIn("不能是线条", requirements)
         self.assertNotIn("细线必须连续", requirements)
@@ -307,18 +316,18 @@ class DecorationServiceTests(unittest.TestCase):
             },
         )
         spec = json.loads(prompt_text.split("\n", 1)[1])
-        self.assertEqual(spec["主体"]["内容"], "一小片干燥的橄榄叶")
-        self.assertEqual(spec["主体"]["类型"], "真实物品")
-        self.assertEqual(spec["风格"], "自然写实")
-        self.assertEqual(spec["商品"]["名称"], "Terra Cup")
-        self.assertEqual(spec["商品"]["主色RGB"], [107, 132, 134])
-        self.assertEqual(spec["装饰位置"]["区域"], "下中")
-        self.assertEqual(spec["装饰位置"]["主次"], "secondary")
-        self.assertEqual(spec["槽位尺寸"]["宽"], 145)
-        self.assertEqual(spec["槽位尺寸"]["高"], 149)
+        self.assertEqual(spec["subject"]["content"], "一小片干燥的橄榄叶")
+        self.assertEqual(spec["subject"]["kind"], "真实物品")
+        self.assertEqual(spec["style"], "自然写实")
+        self.assertEqual(spec["product"]["name"], "Terra Cup")
+        self.assertEqual(spec["product"]["main_color_rgb"], [107, 132, 134])
+        self.assertEqual(spec["placement"]["region"], "下中")
+        self.assertEqual(spec["placement"]["importance"], "secondary")
+        self.assertEqual(spec["slot_size"]["width"], 145)
+        self.assertEqual(spec["slot_size"]["height"], 149)
         self.assertTrue(any(
             "单个、完整、可辨识的真实实体物品" in item
-            for item in spec["硬性要求"]
+            for item in spec["hard_requirements"]
         ))
         self.assertNotIn("画面主题", spec)
 
