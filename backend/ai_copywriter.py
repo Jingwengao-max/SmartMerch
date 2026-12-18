@@ -20,13 +20,19 @@ def _field_lines(style: str) -> str:
     for field in spec["fields"]:
         if not field.get("generated", True):
             continue
-        hint = field.get("hint") or f'{field.get("maxChars", 30)} 字以内'
+        max_chars = int(field.get("maxChars", 30))
+        max_items = int(field.get("maxItems", 3))
+        hint = str(field.get("hint") or "").strip()
+        requirement = f"；{hint}" if hint else ""
         if field["kind"] == "list":
             lines.append(
-                f'- {field["key"]}（{field["label"]}）：1 到 {field.get("maxItems", 3)} 条，每条{hint}'
+                f'- {field["key"]}（{field["label"]}）：最多 {max_items} 条，'
+                f"每条最多 {max_chars} 个字符{requirement}"
             )
         else:
-            lines.append(f'- {field["key"]}（{field["label"]}）：{hint}')
+            lines.append(
+                f'- {field["key"]}（{field["label"]}）：最多 {max_chars} 个字符{requirement}'
+            )
     return "\n".join(lines)
 
 
@@ -51,6 +57,9 @@ def _system_prompt(style: str) -> str:
 品牌、价格、容量、材质、保温时长、医疗效果或其他无法从图片确认的参数。
 如果用户已经提供了某些字段，必须优先沿用或轻微规范，不要改写成无关内容。
 
+硬性字数限制：每个字段都不得超过下面规定的 maxChars；列表字段的每个条目也单独计数，
+且条数不得超过 maxItems。宁可更短，也绝不能超字后依赖程序截断。
+
 本风格需要的字段：
 {_field_lines(style)}
 
@@ -63,6 +72,9 @@ def _refine_prompt(style: str) -> str:
     shape = _json_shape(style)
     return f"""你是一名谨慎的商品海报文案编辑。根据商品图片、当前文案和用户修改意见，只修改意见涉及的字段，
 其余字段必须原样保留。不得虚构品牌、价格、材质、容量、功效或参数。
+
+硬性字数限制：修改后的每个字段仍不得超过对应的 maxChars；列表字段的每个条目
+也单独计数，且条数不得超过 maxItems。宁可更短，不得超字。
 
 本风格字段：
 {_field_lines(style)}

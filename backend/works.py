@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from auth import get_current_user
 from db import get_connection, GENERATED_DIR, WORKS_DIR
+from decoration_catalog import LIBRARY_DIR as DECORATION_LIBRARY_DIR
 from services.asset_access import generated_asset
 from services.job_concurrency import limit_image_jobs
 from poster_design_source import STATIC_DIR as POSTER_DESIGN_STATIC_DIR
@@ -79,7 +80,12 @@ class SaveRequest(BaseModel):
 
 
 # ── URL 校验与资源解析 ───────────────────────────────────
-_ALLOWED_PREFIXES = ("/generated/", "/poster-design-static/", "/works-static/")
+_ALLOWED_PREFIXES = (
+    "/generated/",
+    "/poster-design-static/",
+    "/works-static/",
+    "/decorations/",
+)
 _WORK_ID_RE = re.compile(r"[a-f0-9]{32}")
 
 
@@ -103,7 +109,9 @@ def _classify_url(url: str) -> tuple[str, str]:
             if not relative:
                 raise ValueError("资源 URL 缺少路径。")
             return prefix, relative
-    raise ValueError("资源 URL 不在允许范围内（仅 generated/poster-design-static/works-static）。")
+    raise ValueError(
+        "资源 URL 不在允许范围内（仅 generated/poster-design-static/works-static/decorations）。"
+    )
 
 
 def _source_file(prefix: str, relative: str) -> Path:
@@ -112,6 +120,7 @@ def _source_file(prefix: str, relative: str) -> Path:
         "/generated/": GENERATED_DIR,
         "/poster-design-static/": POSTER_DESIGN_STATIC_DIR,
         "/works-static/": WORKS_DIR,
+        "/decorations/": DECORATION_LIBRARY_DIR,
     }[prefix]
     target = (base / relative).resolve()
     root = base.resolve()

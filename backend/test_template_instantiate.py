@@ -350,6 +350,22 @@ class TemplateInstantiateTests(unittest.TestCase):
             [3, 3, 3],
         )
 
+    def test_user_default_text_is_used_when_content_is_empty(self):
+        title_layer = next(
+            layer for layer in self.template["layers"]
+            if layer["id"] == "title"
+        )
+        title_layer["defaultText"] = "默认标题"
+        title_layer["defaultTextEdited"] = True
+        document = instantiate_template(
+            self.template,
+            {"feature": "卖点", "footer": "底部"},
+            product_url="/generated/new_product.png",
+            background_url="/generated/background.jpg",
+        )
+        title = next(item for item in document["elements"] if item["id"] == "title")
+        self.assertEqual(title["content"].replace("\n", ""), "默认标题")
+
 
 if __name__ == "__main__":
     unittest.main()

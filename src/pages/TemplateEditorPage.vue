@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import {
   assetUrl,
   fetchPosterTemplate,
@@ -28,6 +28,7 @@ type Guide = { axis: 'x' | 'y'; position: number }
 const route = useRoute()
 const router = useRouter()
 const templateId = String(route.params.templateId ?? '')
+let savedSnapshot = ''
 
 const template = ref<PosterTemplate | null>(null)
 const selectedLayerId = ref('')
@@ -288,6 +289,13 @@ function setLayer(layer: any, key: string, value: unknown) {
   layer[key] = value
 }
 
+function setDefaultText(layer: any, value: string) {
+  if (layer.defaultText === value && layer.defaultTextEdited) return
+  checkpoint()
+  layer.defaultText = value
+  layer.defaultTextEdited = true
+}
+
 function setLayerStyle(layer: any, key: string, value: unknown) {
   if (layerStyle(layer)[key] === value) return
   checkpoint()
@@ -413,6 +421,7 @@ function addLayer(type: 'text' | 'image' | 'shape') {
       opacity: 1,
       bindTo: fieldKey,
       defaultText: '新文字',
+      defaultTextEdited: true,
       style: {
         fontId: 'sans',
         fontSize: 48,
@@ -514,9 +523,19 @@ function deleteLayer(layerId: string) {
   const label = posterRoleLabel(layer.role) || layer.id
   if (!window.confirm(`确定删除「${label}」图层吗？保存模板后生效。`)) return
   checkpoint()
+  const boundField = String(layer.bindTo || '')
   template.value.layers = template.value.layers.filter(
     (item) => String(item.id) !== layerId,
   )
+  if (
+    layer.type === 'text'
+    && boundField
+    && !template.value.layers.some((item) => String(item.bindTo || '') === boundField)
+  ) {
+    template.value.fields = template.value.fields.filter(
+      (field) => String(field.key) !== boundField,
+    )
+  }
   if (selectedLayerId.value === layerId) {
     selectedLayerId.value = String(orderedLayers.value[0]?.id ?? '')
   }
@@ -799,6 +818,7 @@ async function load() {
   error.value = ''
   try {
     template.value = await fetchPosterTemplate(templateId)
+    savedSnapshot = JSON.stringify(template.value)
     selectedLayerId.value = String(layers.value[0]?.id ?? '')
     history.value = []
     future.value = []
@@ -816,6 +836,7 @@ async function save() {
   message.value = ''
   try {
     template.value = await updatePosterTemplate(templateId, template.value)
+    savedSnapshot = JSON.stringify(template.value)
     message.value = '已保存'
   } catch (err) {
     error.value = err instanceof Error ? err.message : '保存失败。'
@@ -860,11 +881,30 @@ function onKeydown(event: KeyboardEvent) {
   selectedLayerId.value = String(pasted.id)
 }
 
+function hasUnsavedChanges() {
+  return Boolean(template.value) && JSON.stringify(template.value) !== savedSnapshot
+}
+
+function onBeforeUnload(event: BeforeUnloadEvent) {
+  if (!hasUnsavedChanges()) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+onBeforeRouteLeave(() => {
+  if (!hasUnsavedChanges()) return true
+  return window.confirm('当前模板有未保存的修改，确定离开吗？')
+})
+
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('beforeunload', onBeforeUnload)
   void load()
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('beforeunload', onBeforeUnload)
+})
 </script>
 
 <template>
@@ -1293,7 +1333,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <template v-if="selectedLayer.type === 'text'">
               <label class="block text-xs text-ink-soft">
                 默认文字
-                <textarea class="field-textarea mt-1 min-h-16" :value="selectedLayer.defaultText || ''" @input="setLayer(selectedLayer, 'defaultText', ($event.target as HTMLTextAreaElement).value)"></textarea>
+                <textarea class="field-textarea mt-1 min-h-16" :value="selectedLayer.defaultText || ''" @input="setDefaultText(selectedLayer, ($event.target as HTMLTextAreaElement).value)"></textarea>
               </label>
               <label class="block text-xs text-ink-soft">
                 字体

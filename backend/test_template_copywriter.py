@@ -28,6 +28,8 @@ class TemplateCopywriterTests(unittest.TestCase):
         self.assertNotIn("product: 商品图片", prompt)
         self.assertIn("不得继承参考海报", prompt)
         self.assertIn("用户提供的品牌、商品名和文字信息具有最高优先级", prompt)
+        self.assertIn("硬性字数限制", prompt)
+        self.assertIn("最多 9 个字符", prompt)
 
     def test_normalizes_text_and_list_fields(self):
         result = _normalize({
@@ -46,6 +48,17 @@ class TemplateCopywriterTests(unittest.TestCase):
         self.assertNotIn("product", result["copywriting"][0])
         self.assertNotIn("unexpected", result["copywriting"][0])
         self.assertEqual(result["warning"], "")
+
+    def test_normalization_enforces_field_and_list_character_limits(self):
+        result = _normalize({
+            "copywriting": [{
+                "title": "一二三四五六七八九十",
+                "points": ["一二三四五六七八九十甲乙丙丁", "短句", "第三条"],
+            }],
+        }, self.template)
+        row = result["copywriting"][0]
+        self.assertEqual(row["title"], "一二三四五六七八九")
+        self.assertEqual(row["points"], ["一二三四五六七八九十甲乙", "短句"])
 
     def test_logo_field_gets_a_fallback_when_model_omits_it(self):
         template = {

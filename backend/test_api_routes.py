@@ -104,6 +104,12 @@ class AssetAccessTests(unittest.TestCase):
                     generated_asset(root, path, request)
                 self.assertEqual(denied.exception.status_code, 404)
 
+    def test_works_asset_whitelist_accepts_decorations_library(self):
+        prefix, relative = works._classify_url("/decorations/real/photo__001.png")
+        self.assertEqual(prefix, "/decorations/")
+        self.assertEqual(relative, "real/photo__001.png")
+        self.assertTrue(works._source_file(prefix, relative).is_file())
+
 class StudioRegressionTests(unittest.TestCase):
     def test_render_rejects_invalid_allocation_before_creating_images(self):
         root = Path(".")

@@ -498,9 +498,12 @@ def instantiate_template(template: dict[str, Any], content: dict[str, Any], *,
         if layer["type"] == "text":
             style = deepcopy(layer.get("style") or {})
             is_title = layer.get("role") in TITLE_ROLES
+            default_text = str(layer.get("defaultText") or "")
             raw_content = _content_value(
-                content, layer.get("bindTo"), ""
+                content, layer.get("bindTo"), default_text
             )
+            if not raw_content.strip():
+                raw_content = default_text
             if not raw_content.strip():
                 continue
             field = fields.get(str(layer.get("bindTo") or ""), {})

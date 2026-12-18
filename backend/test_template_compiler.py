@@ -338,6 +338,20 @@ class TemplateCompilerTests(unittest.TestCase):
         block = next(layer for layer in normalized["layers"] if layer["id"] == "block")
         self.assertEqual(block["fill"], "#b6282c")
 
+    def test_default_text_is_cleared_for_legacy_and_kept_when_user_edited(self):
+        template = compile_analysis(self.analysis)
+        title = next(layer for layer in template["layers"] if layer["id"] == "title")
+        title["defaultText"] = "旧海报文字"
+        normalized = normalize_template(template)
+        title = next(layer for layer in normalized["layers"] if layer["id"] == "title")
+        self.assertEqual(title["defaultText"], "")
+
+        title["defaultText"] = "用户默认标题"
+        title["defaultTextEdited"] = True
+        normalized = normalize_template(normalized)
+        title = next(layer for layer in normalized["layers"] if layer["id"] == "title")
+        self.assertEqual(title["defaultText"], "用户默认标题")
+
 
 if __name__ == "__main__":
     unittest.main()

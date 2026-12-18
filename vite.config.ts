@@ -16,6 +16,7 @@ export default defineConfig({
     proxy: {
       '/api': 'http://127.0.0.1:8000',
       '/generated': 'http://127.0.0.1:8000',
+      '/decorations': 'http://127.0.0.1:8000',
       '/works-static': 'http://127.0.0.1:8000',
       '/poster-design-static': 'http://127.0.0.1:8000',
     },

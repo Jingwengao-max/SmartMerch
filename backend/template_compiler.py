@@ -313,8 +313,9 @@ def normalize_template(template: dict[str, Any]) -> dict[str, Any]:
         if layer.get("type") != "text":
             continue
         # Legacy templates may still contain the reference poster's copy.
-        # Strip it on every load so it can never become generation content.
-        layer["defaultText"] = ""
+        # Strip legacy copy unless the user explicitly edited this default text.
+        if not layer.get("defaultTextEdited"):
+            layer["defaultText"] = ""
         style = layer.get("style")
         if not isinstance(style, dict):
             continue

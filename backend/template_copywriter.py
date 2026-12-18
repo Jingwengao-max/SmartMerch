@@ -21,10 +21,12 @@ def _prompt(template: dict[str, Any], instruction: str = "") -> str:
     fields = _fields(template)
     field_lines = []
     for field in fields:
+        max_chars = int(field.get("maxChars", 60))
+        max_items = int(field.get("maxItems", 1))
         field_lines.append(
             f'- {field.get("key")}: {field.get("label", field.get("key"))}; '
-            f'type={field.get("type", "text")}; maxChars={field.get("maxChars", 60)}; '
-            f'maxItems={field.get("maxItems", 1)}'
+            f'type={field.get("type", "text")}; maxChars={max_chars}; '
+            f'maxItems={max_items}; 硬上限：最多 {max_chars} 个字符、最多 {max_items} 条'
         )
     return (
         "你是商品海报文案助手。模板只提供字段结构、长度和数量限制，"
@@ -38,6 +40,8 @@ def _prompt(template: dict[str, Any], instruction: str = "") -> str:
         '{"copywriting":[{字段名:值}],"warning":"..."}。\n'
         "每个选项必须包含全部字段；列表字段返回字符串数组。"
         "不得虚构无法从图片确认的商品事实。\n"
+        "硬性字数限制：任何字段都不得超过对应 maxChars；列表字段的每一条也分别"
+        "不得超过 maxChars，条数不得超过 maxItems。宁可更短，不得超字后依赖程序截断。\n"
         "warning 只用于报告程序问题，不要描述图片与用户文字的差异。\n"
         "字段：\n" + "\n".join(field_lines) + instruction
     )
