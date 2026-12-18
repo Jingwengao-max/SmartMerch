@@ -331,15 +331,12 @@ def _generate_slot_result(
     if kind == "真实物品":
         attempt_prompts.append((
             simple_subject,
-            f"{simple_subject}。"
-            "只画这个静态、完整、可辨识的真实实体物品本身。"
-            "禁止铁艺框架、金属镂空框、装饰边框、抽象线条、"
-            "线稿、图标、悬浮状态和机械结构。",
+            f"{simple_subject}。主体是单个、完整、可辨识的真实实体物品。",
         ))
     else:
         attempt_prompts.append((
             simple_subject,
-            f"{simple_subject}。只画指定主体，不要扩写成复杂装饰框。",
+            f"{simple_subject}。只画指定主体。",
         ))
     record: dict[str, Any] = {
         "slotId": slot_id,

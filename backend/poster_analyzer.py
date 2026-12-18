@@ -50,7 +50,7 @@ ANALYSIS_PROMPT = """你是海报版式分析器。只返回一个 JSON 对象�
     {
       "id": "文字使用 text_1，商品使用 product，装饰必须依次使用 decoration_1、decoration_2…",
       "type": "text 或 image",
-      "roleCandidate": "title/subtitle/sellingPoint/price/slogan/footer/badge/product/logo/decoration/colorBlock/environmentBackground/geometricPattern/productSupport",
+      "roleCandidate": "title/subtitle/sellingPoint/price/slogan/footer/badge/product/logo/decoration/colorBlock/geometricPattern",
       "description": "装饰只写位置和功能，禁止写具体物品；其他图片元素可写视觉描述",
       "importance": "装饰元素的主次：primary 或 secondary；非装饰元素留空",
       "text": "文字内容，图片元素留空",

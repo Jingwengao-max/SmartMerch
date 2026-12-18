@@ -26,9 +26,7 @@ FIELD_LABELS = {
     "badge": "徽章",
     "footer": "底部说明",
     "colorBlock": "色块",
-    "environmentBackground": "环境背景",
     "geometricPattern": "几何图案",
-    "productSupport": "商品支撑物",
     "logo": "品牌/Logo",
 }
 
@@ -37,12 +35,8 @@ ROLE_ALIASES = {
     "color-block": "colorBlock",
     "color_block": "colorBlock",
     "colourblock": "colorBlock",
-    "environmentbackground": "environmentBackground",
-    "environment-background": "environmentBackground",
     "geometricpattern": "geometricPattern",
     "geometric-pattern": "geometricPattern",
-    "productsupport": "productSupport",
-    "product-support": "productSupport",
 }
 GENERATED_IMAGE_ROLES = {"decoration", "geometricPattern"}
 EDITOR_ASSET_PREFIXES = (

@@ -223,7 +223,7 @@ def _remove_background_with_model(image: Image.Image) -> Image.Image:
             post_process_mask=False,
             vitmatte=True,
         )
-    mode = matting_mode("DECORATION_ALPHA_MATTING")
+    mode = matting_mode("DECORATION_ALPHA_MATTING", "off")
     if mode == "always":
         return remove_once(alpha_matting=True, post_process_mask=False)
     fast = remove_once(
@@ -713,12 +713,6 @@ def generate_decoration_image(slot: dict[str, Any], prompt: str,
                         "植物图鉴,商品详情页,信息图,带标注的展示板,"
                         "边框,拼图,人物,多个主体,复杂背景,海报版式,白色背景,灰色背景,"
                         "浅绿色背景,渐变背景,地面,投影,倒影"
-                        + (
-                            ",铁艺框架,金属镂空框,铁丝网,抽象线条,线稿,"
-                            "图标,吊坠,装饰外框"
-                            if kind == "真实物品"
-                            else ""
-                        )
                     ),
                 },
             }

@@ -529,7 +529,7 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertTrue(record["attempts"][1]["validation"]["allowed"])
         self.assertEqual(record["selected"]["sourceStrategy"], "generated")
 
-    def test_over_specified_real_item_retry_uses_simple_static_object(self):
+    def test_over_specified_real_item_retry_uses_simple_real_object(self):
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary) / "generated"
             document = {"canvas": {"width": 1080, "height": 1440}, "elements": []}
@@ -576,7 +576,7 @@ class DecorationServiceTests(unittest.TestCase):
             )
 
         self.assertEqual(attempts[1]["expected"], "一个微型环形支架")
-        self.assertIn("静态", attempts[1]["prompt"])
+        self.assertIn("真实实体物品", attempts[1]["prompt"])
         self.assertEqual(
             log[slot["slotId"]]["attempts"][1]["expectedSubject"],
             "一个微型环形支架",
@@ -620,13 +620,12 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertIsNotNone(prepared)
         self.assertEqual(prepared.getpixel((2, 2))[3], 0)
 
-    def test_decoration_background_uses_birefnet_lite_by_default(self):
+    def test_decoration_background_defaults_to_fast_birefnet_without_matting(self):
         source = Image.new("RGB", (32, 32), (120, 80, 60))
         result = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
         with patch.dict("os.environ", {
             "DECORATION_REMBG_MODEL": "",
-            "DECORATION_ALPHA_MATTING": "off",
-        }, clear=False), patch(
+        }, clear=True), patch(
             "decoration_generator._REMBG_SESSION",
             None,
         ), patch(
@@ -638,6 +637,7 @@ class DecorationServiceTests(unittest.TestCase):
         ) as remove:
             output = _remove_background_with_model(source)
         new_session.assert_called_once_with("birefnet-general-lite")
+        self.assertEqual(remove.call_count, 1)
         self.assertFalse(remove.call_args.kwargs["alpha_matting"])
         self.assertTrue(remove.call_args.kwargs["post_process_mask"])
         self.assertEqual(output.mode, "RGBA")

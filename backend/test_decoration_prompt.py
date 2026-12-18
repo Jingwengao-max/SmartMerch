@@ -88,6 +88,14 @@ class DecorationPromptTests(unittest.TestCase):
             "审核",
             review_call.kwargs["json"]["messages"][0]["content"],
         )
+        self.assertNotIn(
+            "不能是线条、细线、折线、弧线、波浪线或声波",
+            logged["request"]["userPrompt"],
+        )
+        self.assertNotIn(
+            "而不是线条、折线",
+            review_call.kwargs["json"]["messages"][0]["content"],
+        )
         self.assertEqual(logged["metadata"]["jobId"], "job-1")
         self.assertEqual(logged["result"]["decorations"][0]["id"], "decoration_1")
         self.assertIn("手工陶瓷杯", logged["request"]["userPrompt"])

@@ -46,8 +46,9 @@ class PosterAnalyzerTests(unittest.TestCase):
         self.assertIn("必须检查每个文字、商品、Logo 和装饰是否倾斜", ANALYSIS_PROMPT)
         self.assertIn("顺时针为正、逆时针为负", ANALYSIS_PROMPT)
         self.assertIn("bbox 表示旋转前的元素自身矩形", ANALYSIS_PROMPT)
-        self.assertIn("colorBlock/environmentBackground", ANALYSIS_PROMPT)
-        self.assertIn("geometricPattern/productSupport", ANALYSIS_PROMPT)
+        self.assertIn("colorBlock/geometricPattern", ANALYSIS_PROMPT)
+        self.assertNotIn("environmentBackground", ANALYSIS_PROMPT)
+        self.assertNotIn("productSupport", ANALYSIS_PROMPT)
 
     def test_rotation_is_wrapped_to_signed_degrees(self):
         self.assertEqual(_normalize_rotation(-17.54), -17.5)

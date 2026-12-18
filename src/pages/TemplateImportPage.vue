@@ -1530,7 +1530,7 @@ onBeforeUnmount(() => {
               </label>
             </div>
             <label
-              v-if="['decoration', 'geometricPattern', 'productSupport'].includes(String(selected.roleCandidate))"
+              v-if="['decoration', 'geometricPattern'].includes(String(selected.roleCandidate))"
               class="block text-xs text-ink-soft"
             >
               装饰主次

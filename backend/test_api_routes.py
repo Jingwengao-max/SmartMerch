@@ -11,7 +11,6 @@ from PIL import Image
 import api as api_module
 import works
 from api import app
-from auth import require_template_admin
 from routers.cutout import create_cutout_router
 from services.asset_access import create_job, generated_asset
 from services.rendering import PosterRenderer
@@ -104,17 +103,6 @@ class AssetAccessTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as denied:
                     generated_asset(root, path, request)
                 self.assertEqual(denied.exception.status_code, 404)
-
-    def test_template_manager_uses_account_id(self):
-        request = self.request()
-        with patch.dict(os.environ, {"SMARTMERCH_TEMPLATE_ADMIN_IDS": "admin-id"}):
-            with patch("auth.get_current_user", return_value={"id": "admin-id"}):
-                require_template_admin(request)
-            with patch("auth.get_current_user", return_value={"id": "other-id"}):
-                with self.assertRaises(HTTPException) as denied:
-                    require_template_admin(request)
-                self.assertEqual(denied.exception.status_code, 403)
-
 
 class StudioRegressionTests(unittest.TestCase):
     def test_render_rejects_invalid_allocation_before_creating_images(self):

@@ -51,7 +51,7 @@ from template_store import (
     save_template as save_dynamic_template,
 )
 
-from auth import get_current_user, require_template_admin, router as auth_router
+from auth import get_current_user, router as auth_router
 from db import init_db, WORKS_DIR
 from works import router as works_router
 from routers.cutout import create_cutout_router
@@ -388,7 +388,7 @@ def compile_poster_template(payload: dict[str, Any]):
         raise HTTPException(400, str(error)) from error
 
 
-@app.post("/api/templates", dependencies=[Depends(require_template_admin)])
+@app.post("/api/templates", dependencies=[Depends(get_current_user)])
 def save_poster_template(payload: dict[str, Any]):
     template = payload.get("template", payload)
     if not isinstance(template, dict):
@@ -418,7 +418,7 @@ def dynamic_template(template_id: str):
         raise HTTPException(400, str(error)) from error
 
 
-@app.put("/api/templates/{template_id}", dependencies=[Depends(require_template_admin)])
+@app.put("/api/templates/{template_id}", dependencies=[Depends(get_current_user)])
 def update_poster_template(template_id: str, payload: dict[str, Any]):
     """Update an existing template: prompt, layers, bbox, zIndex, fields…"""
     template = payload.get("template", payload)

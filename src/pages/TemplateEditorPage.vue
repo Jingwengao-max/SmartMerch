@@ -1201,7 +1201,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 <input class="field-input mt-1" :value="selectedLayer.description || ''" @input="setLayer(selectedLayer, 'description', ($event.target as HTMLInputElement).value)" />
               </label>
               <label
-                v-if="['decoration', 'geometricPattern', 'productSupport'].includes(normalizePosterRole(selectedLayer.role))"
+                v-if="['decoration', 'geometricPattern'].includes(normalizePosterRole(selectedLayer.role))"
                 class="text-xs text-ink-soft"
               >
                 装饰主次
