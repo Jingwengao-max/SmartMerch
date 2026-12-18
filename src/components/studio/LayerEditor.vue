@@ -951,8 +951,17 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+function documentImageUrls(document: PosterDocument): string[] {
+  const urls = document.elements
+    .filter((element) => element.type === 'image')
+    .map((element) => element.src)
+  return [document.canvas.backgroundImage, ...urls].filter((url): url is string => !!url)
+}
+
 function save() {
-  requestSave(working.value)
+  const retained = new Set([...history.value, ...future.value].flatMap(documentImageUrls))
+  for (const url of documentImageUrls(working.value)) retained.delete(url)
+  requestSave(working.value, [...retained])
 }
 
 async function download() {

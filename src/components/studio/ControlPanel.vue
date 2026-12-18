@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useStudio } from '@/composables/useStudio'
+import { useWorks } from '@/composables/useWorks'
 import CopyVariantCard from './CopyVariantCard.vue'
 
 const {
@@ -33,6 +34,7 @@ const {
   previewTitle,
 } = useStudio()
 
+const { state: worksState, isDirty } = useWorks()
 const fileInput = ref<HTMLInputElement | null>(null)
 const orderedFields = computed(() => {
   const priority: Record<string, number> = { title: 0, subtitle: 1 }
@@ -49,6 +51,12 @@ function onPick(e: Event) {
   const f = target.files?.[0]
   if (f) setFile(f)
   target.value = ''
+}
+function chooseCandidate(index: number) {
+  if (index === state.selectedCandidateIndex || worksState.saving) return
+  const hasUnsavedEdits = isDirty.value && state.docVersion !== state.candidateDocVersion
+  if (hasUnsavedEdits && !window.confirm('切换方案会丢弃当前未保存的图层编辑。继续切换？')) return
+  selectCandidate(index)
 }
 </script>
 
@@ -298,7 +306,8 @@ function onPick(e: Event) {
               type="button"
               class="overflow-hidden border p-1"
               :class="index === state.selectedCandidateIndex ? 'border-ink' : 'border-warm-300'"
-              @click="selectCandidate(index)"
+              :disabled="worksState.saving"
+              @click="chooseCandidate(index)"
             >
               <img :src="candidate.previewUrl" :alt="candidate.name" class="aspect-[4/5] w-full object-cover" />
               <span class="mt-1 block truncate text-[10px]">{{ index === 0 ? '推荐 · ' : '' }}{{ candidate.name }}</span>

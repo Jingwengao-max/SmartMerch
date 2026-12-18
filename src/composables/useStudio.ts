@@ -113,6 +113,7 @@ const state = reactive({
   editingWorkId: null as string | null,
   editGeneration: 0,
   docVersion: 0,
+  candidateDocVersion: 0,
 })
 
 const step = ref(0)
@@ -449,10 +450,10 @@ async function refineCopywriting(index: number, feedback: CopyFeedback) {
   }
 }
 function selectCandidate(index: number) {
-  if (index >= 0 && index < state.candidates.length) {
+  if (index !== state.selectedCandidateIndex && index >= 0 && index < state.candidates.length) {
     state.selectedCandidateIndex = index
     state.editorDocument = JSON.parse(JSON.stringify(state.candidates[index])) as PosterDocument
-    state.docVersion++
+    state.candidateDocVersion = ++state.docVersion
   }
 }
 function updateEditorDocument(document: PosterDocument) {
@@ -505,7 +506,7 @@ async function startGenerate() {
         }]
         state.selectedCandidateIndex = 0
         state.editorDocument = JSON.parse(JSON.stringify(result.document)) as PosterDocument
-        state.docVersion++
+        state.candidateDocVersion = ++state.docVersion
         state.generated = true
         state.genStep = genSteps.length - 1
         terminal = true
@@ -525,7 +526,7 @@ async function startGenerate() {
     state.editorDocument = state.candidates[0]
       ? JSON.parse(JSON.stringify(state.candidates[0])) as PosterDocument
       : null
-    state.docVersion++
+    state.candidateDocVersion = ++state.docVersion
     state.generated = true
     state.genStep = genSteps.length - 1
   } catch (error) {
@@ -618,7 +619,7 @@ async function loadSavedWork(detail: WorkDetail) {
   state.refiningIndex = -1
   state.aiWarning = ''
   state.error = ''
-  state.docVersion++
+  state.candidateDocVersion = ++state.docVersion
   step.value = 3
   try {
     await loadStyleSpecs()

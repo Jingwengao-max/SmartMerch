@@ -32,6 +32,7 @@ export interface SaveWorkPayload {
   style?: string | null
   copy?: CopyVariant
   document: PosterDocument
+  retainedAssetUrls?: string[]
 }
 
 /** 携带 HTTP 状态码的错误，便于区分 401（登录过期）等场景。 */

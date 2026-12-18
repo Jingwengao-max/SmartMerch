@@ -50,11 +50,12 @@ onBeforeUnmount(() => {
         <span class="font-display text-xl tracking-wide">SmartMerch</span>
       </RouterLink>
 
-      <nav class="hidden items-center gap-8 font-mono text-[11px] uppercase tracking-[0.18em] text-ink-soft md:flex">
-        <a href="#works" class="transition-colors hover:text-ink">作品</a>
-        <RouterLink v-if="state.status === 'authed'" to="/works" class="transition-colors hover:text-ink">我的作品</RouterLink>
-        <a href="#about" class="transition-colors hover:text-ink">关于</a>
-        <RouterLink to="/template-import" class="transition-colors hover:text-ink">解析海报</RouterLink>
+      <nav class="hidden items-center gap-10 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-ink md:flex">
+        <a href="#works" class="transition-colors hover:text-sage">作品集</a>
+        <a href="#process" class="transition-colors hover:text-sage">创作流程</a>
+        <RouterLink v-if="state.status === 'authed'" to="/works" class="transition-colors hover:text-sage">我的作品</RouterLink>
+        <RouterLink to="/template-import" class="transition-colors hover:text-sage">解析海报</RouterLink>
+        <a href="#about" class="transition-colors hover:text-sage">关于</a>
       </nav>
 
       <div class="flex items-center gap-6">
