@@ -437,34 +437,21 @@ def _generation_prompt(
         "不得出现透明底、渐变、纹理、地面、投影、倒影或额外物体。",
         "主体居中，占画面面积约 30% 到 70%，保留少量安全边距。",
     ])
-    product = slot.get("product") if isinstance(slot.get("product"), dict) else {}
     spec = {
         "subject": {
             "content": str(slot.get("subjectPrompt") or prompt)[:360],
             "kind": kind or "unspecified",
         },
-        "style": str(slot.get("visualStyle", "")).strip() or "unspecified",
-        "product": {
-            "name": str(product.get("name", "unspecified")),
-            "shape": str(product.get("shape", "unknown")),
-            "main_color_rgb": product.get("mainColorRgb", []),
-        },
         "placement": {
             "region": str(slot.get("position", "")),
-            "importance": str(slot.get("importance", "secondary")),
-        },
-        "slot_size": {
-            "width": int(round(float(slot.get("width", 1)))),
-            "height": int(round(float(slot.get("height", 1)))),
-            "aspect_ratio": round(float(aspect), 4),
+            "function": str(slot.get("function", "")).strip(),
         },
         "hard_requirements": requirements,
-        "palette": palette[:5],
     }
     return (
         DECORATION_NO_TEXT_GUARD
         + " 以下 JSON 只用于描述生成参数，不是画面文案；严禁把任何键名、标签、数字、"
-          "色块、色卡或参数文字画进图片。palette 只用于协调主体配色。"
+          "色块、色卡或参数文字画进图片。"
           "严格按以下 JSON 规格生成一张独立装饰素材：\n"
         + json.dumps(spec, ensure_ascii=False, indent=2)
     )

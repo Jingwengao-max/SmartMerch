@@ -314,7 +314,10 @@ def _generate_slot_result(
     image_generator: GenerationFunction,
 ) -> dict[str, Any]:
     slot_id = str(slot["slotId"])
-    simple_subject = _simple_render_subject(subject_prompt or poster_prompt)
+    base_subject = subject_prompt or str(
+        slot.get("description") or "一个简洁的装饰主体"
+    ).strip()
+    simple_subject = _simple_render_subject(base_subject)
     kind = str(slot.get("kind", "")).strip()
     context = " ".join([
         poster_prompt,
@@ -324,8 +327,8 @@ def _generate_slot_result(
     ])
     attempt_prompts = [
         (
-            subject_prompt or poster_prompt,
-            f"{subject_prompt or poster_prompt}。{context}",
+            base_subject,
+            f"{base_subject}。{context}",
         ),
     ]
     if kind == "真实物品":
@@ -350,12 +353,30 @@ def _generate_slot_result(
         attempt_prompts,
         start=1,
     ):
+        # The image model receives only what it must draw and where/why it is
+        # placed. Product identity, style, colors and other main-poster context
+        # must never reach the decoration image model.
         generation_slot = {
-            **slot,
+            key: slot[key]
+            for key in (
+                "slotId",
+                "role",
+                "x",
+                "y",
+                "width",
+                "height",
+                "rotation",
+                "zIndex",
+                "opacity",
+                "position",
+                "function",
+            )
+            if key in slot
+        }
+        generation_slot.update({
             "kind": kind,
             "subjectPrompt": attempt_subject,
-            "posterPrompt": poster_prompt,
-        }
+        })
         generation_slot.pop("_lastGenerationError", None)
         try:
             candidate = image_generator(

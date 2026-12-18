@@ -278,7 +278,7 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertIn("投影、倒影", requirements)
         self.assertNotIn("#00FF00", prompt_text)
         self.assertNotIn("画面主题", spec)
-        self.assertEqual(spec["palette"], ["#c64c22", "#6f2416", "#f7f0df"])
+        self.assertNotIn("palette", spec)
         self.assertNotIn("参考配色", prompt_text)
         self.assertIn("严禁把任何键名、标签、数字", prompt_text)
 
@@ -294,6 +294,39 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertIn("封闭、有面积、颜色统一填充的几何图形", requirements)
         self.assertNotIn("不能是线条", requirements)
         self.assertNotIn("细线必须连续", requirements)
+
+    def test_generation_prompt_never_exposes_main_product_context(self):
+        slot = {
+            "subjectPrompt": "六边形",
+            "kind": "几何图案",
+            "position": "中右",
+            "function": "版式几何装饰",
+            "visualStyle": "简洁、复古",
+            "product": {
+                "name": "经典留声机",
+                "shape": "vertical",
+                "mainColorRgb": [197, 191, 186],
+            },
+            "width": 430,
+            "height": 904,
+        }
+        prompt_text = _generation_prompt(
+            "六边形",
+            ["#f5f2eb", "#c9d4cb", "#ffffff"],
+            0.4757,
+            kind="几何图案",
+            slot=slot,
+        )
+        spec = json.loads(prompt_text.split("\n", 1)[1])
+        self.assertEqual(spec["subject"]["content"], "六边形")
+        self.assertEqual(spec["placement"]["region"], "中右")
+        self.assertEqual(spec["placement"]["function"], "版式几何装饰")
+        self.assertEqual(set(spec), {"subject", "placement", "hard_requirements"})
+        self.assertNotIn("经典留声机", prompt_text)
+        self.assertNotIn("留声机", prompt_text)
+        self.assertNotIn("简洁、复古", prompt_text)
+        self.assertNotIn("main_color_rgb", prompt_text)
+        self.assertNotIn("palette", prompt_text)
 
     def test_real_item_prompt_puts_subject_and_kind_before_background_rules(self):
         prompt_text = _generation_prompt(
@@ -318,13 +351,13 @@ class DecorationServiceTests(unittest.TestCase):
         spec = json.loads(prompt_text.split("\n", 1)[1])
         self.assertEqual(spec["subject"]["content"], "一小片干燥的橄榄叶")
         self.assertEqual(spec["subject"]["kind"], "真实物品")
-        self.assertEqual(spec["style"], "自然写实")
-        self.assertEqual(spec["product"]["name"], "Terra Cup")
-        self.assertEqual(spec["product"]["main_color_rgb"], [107, 132, 134])
         self.assertEqual(spec["placement"]["region"], "下中")
-        self.assertEqual(spec["placement"]["importance"], "secondary")
-        self.assertEqual(spec["slot_size"]["width"], 145)
-        self.assertEqual(spec["slot_size"]["height"], 149)
+        self.assertEqual(spec["placement"]["function"], "")
+        self.assertNotIn("style", spec)
+        self.assertNotIn("product", spec)
+        self.assertNotIn("slot_size", spec)
+        self.assertNotIn("Terra Cup", prompt_text)
+        self.assertNotIn("自然写实", prompt_text)
         self.assertTrue(any(
             "单个、完整、可辨识的真实实体物品" in item
             for item in spec["hard_requirements"]
