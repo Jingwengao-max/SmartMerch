@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useStudio } from '@/composables/useStudio'
 import { useWorks } from '@/composables/useWorks'
-import { assetUrl } from '@/services/posterApi'
+import { assetUrl, deletePosterTemplate, type PosterTemplateSummary } from '@/services/posterApi'
 import CopyVariantCard from './CopyVariantCard.vue'
 
 const {
@@ -37,6 +37,8 @@ const {
 
 const { state: worksState, isDirty } = useWorks()
 const fileInput = ref<HTMLInputElement | null>(null)
+const deletingTemplateId = ref('')
+const templateActionError = ref('')
 const orderedFields = computed(() => {
   const priority: Record<string, number> = { title: 0, subtitle: 1 }
   return state.fields
@@ -60,6 +62,31 @@ function chooseCandidate(index: number) {
   const hasUnsavedEdits = isDirty.value && state.docVersion !== state.candidateDocVersion
   if (hasUnsavedEdits && !window.confirm('切换方案会丢弃当前未保存的图层编辑。继续切换？')) return
   selectCandidate(index)
+}
+
+async function removeTemplate(item: PosterTemplateSummary) {
+  if (item.builtin || deletingTemplateId.value) return
+  if (!window.confirm(`确定删除模板「${item.name}」吗？删除后无法恢复，已有作品不受影响。`)) return
+  deletingTemplateId.value = item.templateId
+  templateActionError.value = ''
+  try {
+    await deletePosterTemplate(item.templateId)
+    state.dynamicTemplates = state.dynamicTemplates.filter(
+      (template) => template.templateId !== item.templateId,
+    )
+    if (state.dynamicTemplate?.templateId === item.templateId) {
+      state.dynamicTemplate = null
+      state.style = null
+      state.fields = []
+      state.copy = {}
+      state.copywriting = []
+      state.aiWarning = ''
+    }
+  } catch (reason) {
+    templateActionError.value = reason instanceof Error ? reason.message : '删除模板失败。'
+  } finally {
+    deletingTemplateId.value = ''
+  }
 }
 </script>
 
@@ -207,19 +234,27 @@ function chooseCandidate(index: number) {
                     </span>
                   </span>
                 </button>
-                <RouterLink
-                  v-if="!item.builtin"
-                  :to="`/template-editor/${item.templateId}`"
-                  class="flex items-center border border-warm-300 px-3 text-xs hover:border-ink"
-                >
-                  编辑
-                </RouterLink>
+                <div v-if="!item.builtin" class="flex shrink-0 flex-col gap-1">
+                  <RouterLink
+                    :to="`/template-editor/${item.templateId}`"
+                    class="flex flex-1 items-center justify-center border border-warm-300 px-3 text-xs hover:border-ink"
+                  >
+                    编辑
+                  </RouterLink>
+                  <button
+                    type="button"
+                    class="flex items-center justify-center border border-red-200 px-3 text-[10px] text-red-700 hover:border-red-500 hover:bg-red-50 disabled:opacity-40"
+                    :disabled="deletingTemplateId === item.templateId"
+                    @click="removeTemplate(item)"
+                  >{{ deletingTemplateId === item.templateId ? '删除中…' : '删除' }}</button>
+                </div>
                 <span
                   v-else
                   class="flex items-center border border-warm-300 bg-warm-100 px-2 text-[10px] text-ink-faint"
                 >只读</span>
               </div>
             </div>
+            <p v-if="templateActionError" class="mt-2 text-xs text-red-700">{{ templateActionError }}</p>
             <RouterLink to="/template-import" class="btn-link mt-4 inline-flex text-xs">
               解析新的参考海报 →
             </RouterLink>

@@ -4,7 +4,13 @@ import unittest
 from pathlib import Path
 
 from template_compiler import compile_analysis
-from template_store import list_templates, load_template, save_template, validate_template
+from template_store import (
+    delete_template,
+    list_templates,
+    load_template,
+    save_template,
+    validate_template,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -53,6 +59,22 @@ class TemplateStoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises(ValueError):
                 save_template(self.template, Path(temporary), "../outside")
+
+    def test_delete_removes_template_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base_dir = Path(temporary)
+            save_template(self.template, base_dir)
+            self.assertEqual(delete_template("template_sample", base_dir), "template_sample")
+            self.assertFalse((base_dir / "template_sample").exists())
+            self.assertEqual(list_templates(base_dir), [])
+
+    def test_delete_rejects_missing_and_unsafe_ids(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base_dir = Path(temporary)
+            with self.assertRaises(FileNotFoundError):
+                delete_template("missing", base_dir)
+            with self.assertRaises(ValueError):
+                delete_template("../outside", base_dir)
 
     def test_validation_accepts_layer_and_style_edits(self):
         template = json.loads(json.dumps(self.template))

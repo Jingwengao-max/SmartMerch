@@ -14,6 +14,7 @@ from decoration_generator import configured as image_generation_configured
 from font_catalog import public_font_catalog
 from learned_layout import load_model
 from poster_design_source import available as poster_design_available
+from services.account_bootstrap import bootstrap_account_status
 from style_specs import STYLE_SPECS
 
 
@@ -36,6 +37,7 @@ def create_system_router(runtime_dir: Path) -> APIRouter:
             "layoutModel": layout_model["modelType"],
             "layoutModelVersion": layout_model["modelVersion"],
             "layoutTrainingSamples": layout_model["trainedSamples"],
+            "accountBootstrap": bootstrap_account_status(runtime_dir),
         }
 
     @router.get("/api/styles")

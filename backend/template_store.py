@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -190,3 +191,16 @@ def list_templates(base_dir: Path) -> list[dict[str, Any]]:
         })
     summaries.sort(key=lambda item: item.get("updatedAt") or "", reverse=True)
     return summaries
+
+
+def delete_template(template_id: str, base_dir: Path) -> str:
+    """Remove one user-parsed template and its cached preview files."""
+    safe_id = _safe_id(template_id)
+    root = base_dir.resolve()
+    target_dir = (root / safe_id).resolve()
+    if root not in target_dir.parents:
+        raise ValueError("模板目录无效。")
+    if not (target_dir / "template.json").is_file():
+        raise FileNotFoundError(f"模板不存在：{safe_id}")
+    shutil.rmtree(target_dir)
+    return safe_id

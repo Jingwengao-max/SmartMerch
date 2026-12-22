@@ -94,7 +94,7 @@ const exporting = ref(false)
 const textureBusy = ref(false)
 const error = ref('')
 const canvasRef = ref<HTMLElement | null>(null)
-const scale = computed(() => Math.min(0.4, 540 / working.value.canvas.height))
+const scale = computed(() => Math.min(0.4, 500 / working.value.canvas.height))
 const selected = computed(() => working.value.elements.find((item) => item.id === selectedId.value) ?? null)
 const selectedFontId = computed(() => resolveFontId(selected.value?.fontFamily))
 const canvasBackgroundColor = computed(() => (
@@ -1000,9 +1000,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="grid w-full gap-5 xl:grid-cols-[minmax(0,1fr)_280px]">
-    <div class="min-w-0">
-      <div class="mb-3 flex items-center justify-between">
+  <div class="grid w-full gap-5 xl:h-full xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_280px] xl:grid-rows-[minmax(0,1fr)]">
+    <div class="min-w-0 xl:flex xl:h-full xl:min-h-0 xl:flex-col">
+      <div class="mb-3 flex shrink-0 items-center justify-between">
         <p class="font-mono text-[10px] tracking-[0.16em] text-ink-faint">图层编辑器 · Ctrl+C / Ctrl+V 复制图层</p>
         <div class="flex gap-2">
           <button class="btn-rect px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-35" :disabled="!history.length" title="撤销（Ctrl+Z）" @click="undo">撤销</button>
@@ -1019,7 +1019,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-      <div class="flex justify-center overflow-auto bg-warm-100 p-4">
+      <div class="flex justify-center overflow-auto bg-warm-100 p-4 xl:min-h-0 xl:flex-1 xl:items-center xl:overflow-x-auto xl:overflow-y-hidden">
         <div
           ref="canvasRef"
           class="relative shrink-0 overflow-hidden bg-white shadow-lg"
@@ -1184,7 +1184,7 @@ onBeforeUnmount(() => {
       <p v-if="worksState.error" class="mt-2 text-sm text-red-700">{{ worksState.error }}</p>
     </div>
 
-    <aside class="border border-warm-300 bg-paper p-4">
+    <aside class="border border-warm-300 bg-paper p-4 xl:min-h-0 xl:overflow-y-auto xl:overscroll-contain xl:pr-2">
       <div class="mb-4 rounded border border-warm-300 p-3">
         <p class="font-display text-sm">作品背景</p>
         <div class="mt-2 flex items-center gap-2">

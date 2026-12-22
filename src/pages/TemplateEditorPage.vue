@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import {
   assetUrl,
+  deletePosterTemplate,
   fetchPosterTemplate,
   updatePosterTemplate,
   uploadEditorAsset,
@@ -35,6 +36,7 @@ const readOnly = computed(() => Boolean(template.value?.builtin))
 const selectedLayerId = ref('')
 const loading = ref(true)
 const saving = ref(false)
+const deleting = ref(false)
 const error = ref('')
 const message = ref('')
 const showAdvanced = ref(false)
@@ -80,7 +82,7 @@ const overlappingLayers = computed(() => {
 const scale = computed(() => {
   const canvas = template.value?.canvas
   if (!canvas) return 0.3
-  return Math.min(0.38, 500 / canvas.width, 600 / canvas.height)
+  return Math.min(0.38, 500 / canvas.width, 560 / canvas.height)
 })
 const previewWidth = computed(() => Number(template.value?.canvas.width ?? 1080) * scale.value)
 const previewHeight = computed(() => Number(template.value?.canvas.height ?? 1440) * scale.value)
@@ -846,6 +848,23 @@ async function save() {
   }
 }
 
+async function removeTemplate() {
+  if (!template.value || readOnly.value || deleting.value) return
+  if (!window.confirm(`确定删除模板「${template.value.name}」吗？删除后无法恢复，已有作品不受影响。`)) return
+  deleting.value = true
+  error.value = ''
+  message.value = ''
+  try {
+    await deletePosterTemplate(templateId)
+    savedSnapshot = JSON.stringify(template.value)
+    await router.push('/template-import')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '删除模板失败。'
+  } finally {
+    deleting.value = false
+  }
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (readOnly.value) return
   const target = event.target
@@ -910,8 +929,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-paper text-ink">
-    <header class="flex items-center justify-between border-b border-warm-300 px-6 py-4">
+  <div
+    class="min-h-screen bg-paper text-ink"
+    :class="readOnly ? '' : 'lg:flex lg:h-screen lg:min-h-0 lg:flex-col lg:overflow-hidden'"
+  >
+    <header class="flex shrink-0 items-center justify-between border-b border-warm-300 px-6 py-4">
       <div class="flex items-center gap-4">
         <button class="btn-rect px-3 py-1.5 text-xs" @click="router.push('/studio')">返回工作室</button>
         <div>
@@ -925,6 +947,13 @@ onBeforeUnmount(() => {
         <span v-if="readOnly" class="border border-sage/40 bg-sage/10 px-2 py-1 text-[10px] text-sage">系统内置 · 只读</span>
         <span v-if="message" class="text-xs text-sage">{{ message }}</span>
         <span v-if="error" class="max-w-md text-xs text-red-700">{{ error }}</span>
+        <button
+          v-if="!readOnly"
+          type="button"
+          class="border border-red-200 px-3 py-1.5 text-xs text-red-700 hover:border-red-500 hover:bg-red-50 disabled:opacity-40"
+          :disabled="deleting || saving"
+          @click="removeTemplate"
+        >{{ deleting ? '删除中…' : '删除模板' }}</button>
         <button v-if="!readOnly" class="btn-cta px-4 py-2 text-xs" :disabled="saving || loading" @click="save">
           {{ saving ? '保存中…' : '保存模板' }}
         </button>
@@ -936,9 +965,9 @@ onBeforeUnmount(() => {
     <main
       v-else-if="template"
       class="grid gap-6 p-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(380px,0.9fr)]"
-      :class="readOnly ? 'pointer-events-none opacity-75' : ''"
+      :class="readOnly ? 'pointer-events-none opacity-75' : 'lg:min-h-0 lg:flex-1 lg:overflow-hidden'"
     >
-      <section class="flex flex-col items-center gap-3">
+      <section class="flex min-h-0 min-w-0 flex-col items-center gap-3 lg:h-full lg:overflow-hidden">
         <div
           ref="posterRef"
           class="relative overflow-hidden border border-warm-300 shadow-sm"
@@ -1031,7 +1060,10 @@ onBeforeUnmount(() => {
         <p class="text-xs text-ink-faint">拖动时显示对齐辅助线；八个控制点伸缩；↻ 旋转；Ctrl+C / Ctrl+V 复制图层</p>
       </section>
 
-      <aside class="space-y-5">
+      <aside
+        class="space-y-5"
+        :class="readOnly ? '' : 'lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pr-1'"
+      >
         <section v-if="selectedLayer" class="border border-warm-300 bg-white/40 p-4">
           <div class="flex items-center justify-between">
             <h2 class="font-display text-lg">重叠组分</h2>

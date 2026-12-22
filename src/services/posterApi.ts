@@ -392,6 +392,17 @@ export async function updatePosterTemplate(
   )
 }
 
+export async function deletePosterTemplate(
+  templateId: string,
+): Promise<{ ok: boolean; templateId: string }> {
+  return parseResponse<{ ok: boolean; templateId: string }>(
+    await fetch(`${API_BASE}/api/templates/${encodeURIComponent(templateId)}`, {
+      credentials: 'include',
+      method: 'DELETE',
+    }),
+  )
+}
+
 export async function generateFromPosterTemplate(input: {
   templateId: string
   image: File

@@ -100,6 +100,21 @@ npm run build
 
 本地运行数据默认位于 `backend/`。其中 `generated/` 存放生成资源和动态模板，`works/` 存放作品资源，`data/app.db` 存放用户、会话和作品记录。迁移实例时应一起保留这些数据。可选的 Supabase 配置用于任务和反馈元数据记录。
 
+### 部署时自动迁移本地账号
+
+仓库中的 `backend/bootstrap/account_bundle.smenc` 是使用 AES-256-GCM 加密的账号迁移包，包含一个本地账号、当前保存的作品记录和作品素材。密文可以随公开代码部署，但解密密钥不能提交到 Git。
+
+首次部署到 Railway 时：
+
+1. 确认服务持久卷挂载在 `/data`，并保持 `SMARTMERCH_RUNTIME_DIR=/data`。
+2. 在 Railway Variables 中添加 `SMARTMERCH_ACCOUNT_BUNDLE_KEY`，值为单独交付的 64 位十六进制密钥。
+3. 正常部署并启动服务。应用会在首次启动时解密迁移包到临时目录，合并账号与作品到 `/data`，校验数据库记录和全部素材，然后写入 `/data/data/.account_bootstrap.json` 导入标记。
+4. 查看启动日志中的“账号迁移包状态：imported，作品数：N”，或访问 `/api/health` 查看 `accountBootstrap.imported=true`、`works=N`。
+
+导入会先备份目标数据库，只合并迁移包中的账号和作品，不会删除部署端其他账号的数据，也不会复制本地登录会话。导入成功后使用原邮箱和密码重新登录即可。同一加密包重复启动会直接跳过；删除密钥变量后服务仍可正常运行。密钥只在首次导入时需要，导入完成后可以从 Railway 变量中移除。
+
+如需手动迁移其他账号，仍可使用下面的通用脚本。
+
 需要把本地某个账号及其作品合并到已部署实例时，先生成本地迁移包（迁移包包含密码哈希和私有作品素材，只通过可信渠道传递，不提交到 Git）：
 
 ```powershell
@@ -126,4 +141,4 @@ python backend/scripts/account_migration.py verify --runtime /data --bundle /tmp
 
 ### 模板权限
 
-系统内置模板分为两类：**固定模板**是由代码提供的 5 套固定风格；**自由模板**是固化在 `backend/builtin_templates/` 并随代码部署的 5 套解析版式。两类都是只读、不可编辑或重命名。用户从参考海报新解析生成的自有模板保存在运行数据的 `generated/templates/`，登录后可以保存、编辑和重命名；模板列表和使用生成不要求管理员身份。
+系统内置模板分为两类：**固定模板**是由代码提供的 5 套固定风格；**自由模板**是固化在 `backend/builtin_templates/` 并随代码部署的 5 套解析版式。两类都是只读、不可编辑、重命名或删除。用户从参考海报新解析生成的自有模板保存在运行数据的 `generated/templates/`，登录后可以保存、编辑、重命名和删除；模板列表和使用生成不要求管理员身份。

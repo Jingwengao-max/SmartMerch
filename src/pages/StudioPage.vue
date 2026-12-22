@@ -64,7 +64,7 @@ onBeforeRouteLeave((to) => {
     <StudioHeader />
     <div class="flex flex-1 flex-col md:min-h-0 md:flex-row">
       <StageNav />
-      <main class="min-w-0 flex-1">
+      <main class="min-h-0 min-w-0 flex-1">
         <CanvasStage />
       </main>
       <ControlPanel />

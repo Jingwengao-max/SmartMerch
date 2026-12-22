@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { FONT_GROUPS } from '@/data/fonts'
 import {
@@ -11,6 +11,7 @@ import {
   analyzeReferencePoster,
   assetUrl,
   compilePosterTemplate,
+  deletePosterTemplate,
   fetchPosterTemplate,
   listPosterTemplates,
   savePosterTemplate,
@@ -64,6 +65,7 @@ const savedTemplates = ref<PosterTemplateSummary[]>([])
 const templateName = ref('我的参考海报模板')
 const renamingTemplateId = ref('')
 const renameDraft = ref('')
+const deletingTemplateId = ref('')
 const selectedId = ref<string | null>(null)
 const draggingLayerId = ref<string | null>(null)
 const dragOverLayerId = ref<string | null>(null)
@@ -73,6 +75,9 @@ const future = ref<PosterAnalysis[]>([])
 const guides = ref<Array<{ axis: 'x' | 'y'; position: number }>>([])
 const cropOpen = ref(false)
 const posterRef = ref<HTMLElement | null>(null)
+const posterStageRef = ref<HTMLElement | null>(null)
+const posterNaturalRatio = ref(0)
+const posterFit = ref<{ width: number; height: number } | null>(null)
 const analyzing = ref(false)
 const compiling = ref(false)
 const error = ref('')
@@ -82,6 +87,72 @@ const router = useRouter()
 const previewUrl = computed(() => analysis.value?.sourceUrl
   ? assetUrl(analysis.value.sourceUrl)
   : localPreview.value)
+const posterAspectRatio = computed(() => {
+  if (posterNaturalRatio.value > 0) return posterNaturalRatio.value
+  const width = Number(analysis.value?.canvas.width || 0)
+  const height = Number(analysis.value?.canvas.height || 0)
+  return width > 0 && height > 0 ? width / height : 0.75
+})
+let posterResizeObserver: ResizeObserver | null = null
+let posterFitFrame: number | null = null
+
+function updatePosterFit() {
+  posterFitFrame = null
+  const stage = posterStageRef.value
+  if (!stage || !window.matchMedia('(min-width: 1280px)').matches) {
+    posterFit.value = null
+    return
+  }
+  const style = window.getComputedStyle(stage)
+  const availableWidth = stage.clientWidth
+    - Number.parseFloat(style.paddingLeft)
+    - Number.parseFloat(style.paddingRight)
+  const availableHeight = stage.clientHeight
+    - Number.parseFloat(style.paddingTop)
+    - Number.parseFloat(style.paddingBottom)
+  const ratio = posterAspectRatio.value
+  if (availableWidth <= 0 || availableHeight <= 0 || ratio <= 0) return
+  const height = Math.max(1, Math.floor(Math.min(availableHeight, availableWidth / ratio)))
+  const width = Math.max(1, Math.floor(height * ratio))
+  if (
+    !posterFit.value
+    || posterFit.value.width !== width
+    || posterFit.value.height !== height
+  ) {
+    posterFit.value = { width, height }
+  }
+}
+
+function schedulePosterFit() {
+  if (posterFitFrame !== null) window.cancelAnimationFrame(posterFitFrame)
+  posterFitFrame = window.requestAnimationFrame(updatePosterFit)
+}
+
+function onPosterImageLoad(event: Event) {
+  const image = event.target as HTMLImageElement
+  if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+    posterNaturalRatio.value = image.naturalWidth / image.naturalHeight
+  }
+  schedulePosterFit()
+}
+
+watch(previewUrl, async () => {
+  posterNaturalRatio.value = 0
+  posterFit.value = null
+  await nextTick()
+  schedulePosterFit()
+})
+
+watch(posterStageRef, (stage, previous) => {
+  if (posterResizeObserver) {
+    if (previous) posterResizeObserver.unobserve(previous)
+    if (stage) posterResizeObserver.observe(stage)
+  } else if (stage && typeof ResizeObserver !== 'undefined') {
+    posterResizeObserver = new ResizeObserver(schedulePosterFit)
+    posterResizeObserver.observe(stage)
+  }
+  schedulePosterFit()
+})
 const selected = computed(() => analysis.value?.observations.find(
   (item) => item.id === selectedId.value,
 ) ?? null)
@@ -384,6 +455,31 @@ async function confirmRename(item: PosterTemplateSummary) {
     await loadTemplateLibrary()
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '模板重命名失败'
+  }
+}
+
+async function deleteSavedTemplate(item: PosterTemplateSummary) {
+  if (item.builtin || deletingTemplateId.value) return
+  if (!window.confirm(`确定删除模板「${item.name}」吗？删除后无法恢复，已有作品不受影响。`)) return
+  deletingTemplateId.value = item.templateId
+  error.value = ''
+  try {
+    await deletePosterTemplate(item.templateId)
+    savedTemplates.value = savedTemplates.value.filter(
+      (template) => template.templateId !== item.templateId,
+    )
+    if (template.value?.templateId === item.templateId) {
+      template.value = null
+    }
+    if (renamingTemplateId.value === item.templateId) {
+      renamingTemplateId.value = ''
+      renameDraft.value = ''
+    }
+    savedMessage.value = `模板已删除：${item.name}`
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '删除模板失败'
+  } finally {
+    deletingTemplateId.value = ''
   }
 }
 
@@ -1081,18 +1177,23 @@ async function compileTemplate() {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('resize', schedulePosterFit)
   restoreAnalysis()
   loadTemplateLibrary()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('resize', schedulePosterFit)
+  posterResizeObserver?.disconnect()
+  posterResizeObserver = null
+  if (posterFitFrame !== null) window.cancelAnimationFrame(posterFitFrame)
   if (localPreview.value.startsWith('blob:')) URL.revokeObjectURL(localPreview.value)
 })
 </script>
 
 <template>
-  <div class="min-h-screen bg-paper text-ink">
-    <header class="flex h-16 items-center justify-between border-b border-warm-300 px-5 md:px-8">
+  <div class="min-h-screen bg-paper text-ink xl:flex xl:h-screen xl:min-h-0 xl:flex-col xl:overflow-hidden">
+    <header class="flex h-16 shrink-0 items-center justify-between border-b border-warm-300 px-5 md:px-8">
       <RouterLink to="/" class="btn-link text-sm">← 返回</RouterLink>
       <div class="text-center">
         <p class="font-display text-xl">参考海报结构化校正</p>
@@ -1101,8 +1202,8 @@ onBeforeUnmount(() => {
       <RouterLink to="/studio" class="btn-link text-sm">商品生成 →</RouterLink>
     </header>
 
-    <main class="mx-auto grid max-w-[1640px] gap-5 px-4 py-5 lg:grid-cols-[270px_minmax(0,1fr)] xl:grid-cols-[270px_minmax(0,1fr)_310px] md:px-6">
-      <aside class="space-y-4">
+    <main class="mx-auto grid w-full max-w-[1640px] gap-5 px-4 py-5 lg:grid-cols-[270px_minmax(0,1fr)] md:px-6 xl:min-h-0 xl:flex-1 xl:grid-cols-[270px_minmax(0,1fr)_310px] xl:grid-rows-[minmax(0,1fr)] xl:overflow-hidden">
+      <aside class="space-y-4 xl:min-h-0 xl:overflow-y-auto xl:overscroll-contain xl:pr-1">
         <section class="border border-warm-300 bg-paper p-4">
           <p class="font-mono text-[10px] tracking-[0.16em] text-ink-faint">REFERENCE POSTER</p>
           <h1 class="mt-1 font-display text-2xl">上传已有海报</h1>
@@ -1324,16 +1425,21 @@ onBeforeUnmount(() => {
                     @click="openSavedTemplate(item.templateId)"
                   >{{ item.name }}</button>
                   <div class="mt-2 flex flex-wrap gap-2">
-                    <button
-                      v-if="!item.builtin"
-                      class="btn-rect px-2 py-1 text-[10px]"
-                      @click="editSavedTemplate(item.templateId)"
-                    >打开编辑</button>
-                    <button
-                      v-if="!item.builtin"
-                      class="px-2 py-1 text-[10px] text-sage"
-                      @click="beginRename(item)"
-                    >重命名</button>
+                    <template v-if="!item.builtin">
+                      <button
+                        class="btn-rect px-2 py-1 text-[10px]"
+                        @click="editSavedTemplate(item.templateId)"
+                      >打开编辑</button>
+                      <button
+                        class="px-2 py-1 text-[10px] text-sage"
+                        @click="beginRename(item)"
+                      >重命名</button>
+                      <button
+                        class="border border-red-200 px-2 py-1 text-[10px] text-red-700 hover:border-red-500 hover:bg-red-50 disabled:opacity-40"
+                        :disabled="deletingTemplateId === item.templateId"
+                        @click="deleteSavedTemplate(item)"
+                      >{{ deletingTemplateId === item.templateId ? '删除中…' : '删除' }}</button>
+                    </template>
                     <span
                       v-else
                       class="border border-sage/40 bg-sage/10 px-2 py-1 text-[10px] text-sage"
@@ -1360,14 +1466,23 @@ onBeforeUnmount(() => {
         </section>
       </aside>
 
-      <section class="min-w-0 space-y-4">
-        <div v-if="previewUrl" class="overflow-auto border border-warm-300 bg-warm-100 p-3">
-          <div ref="posterRef" class="relative mx-auto max-w-[880px] select-none overflow-hidden">
+      <section class="min-w-0 space-y-4 xl:flex xl:h-full xl:min-h-0 xl:flex-col xl:overflow-hidden">
+        <div
+          v-if="previewUrl"
+          ref="posterStageRef"
+          class="overflow-auto border border-warm-300 bg-warm-100 p-3 xl:flex xl:min-h-0 xl:flex-1 xl:items-center xl:justify-center xl:overflow-hidden"
+        >
+          <div
+            ref="posterRef"
+            class="relative mx-auto max-w-[880px] select-none overflow-hidden"
+            :style="posterFit ? { width: `${posterFit.width}px`, height: `${posterFit.height}px` } : undefined"
+          >
             <img
               :src="previewUrl"
               alt="参考海报"
               class="block h-auto w-full"
               draggable="false"
+              @load="onPosterImageLoad"
               @pointerdown="selectedId = null"
             />
             <div
@@ -1436,11 +1551,11 @@ onBeforeUnmount(() => {
             ></div>
           </div>
         </div>
-        <div v-else class="flex min-h-[520px] items-center justify-center border border-dashed border-warm-300 text-sm text-ink-faint">
+        <div v-else class="flex min-h-[520px] items-center justify-center border border-dashed border-warm-300 text-sm text-ink-faint xl:min-h-0 xl:flex-1">
           请选择一张参考海报
         </div>
 
-        <div v-if="template" class="border border-sage bg-sage/5 p-4">
+        <div v-if="template" class="border border-sage bg-sage/5 p-4 xl:shrink-0">
           <p class="font-mono text-[10px] tracking-[0.16em] text-sage">TEMPLATE READY</p>
           <h2 class="mt-1 font-display text-2xl">{{ template.name }}</h2>
           <p class="mt-1 text-sm text-ink-soft">
@@ -1477,7 +1592,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <aside class="border border-warm-300 bg-paper p-4 xl:sticky xl:top-4 xl:max-h-[calc(100vh-32px)] xl:overflow-auto">
+      <aside class="border border-warm-300 bg-paper p-4 xl:min-h-0 xl:overflow-y-auto xl:overscroll-contain xl:pr-2">
         <template v-if="selected">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">

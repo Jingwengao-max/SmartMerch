@@ -46,6 +46,7 @@ from template_compiler import GENERATED_IMAGE_ROLES, compile_analysis
 from template_copywriter import generate_template_copy, refine_template_copy
 from template_instantiate import extract_product_color, instantiate_template
 from template_store import (
+    delete_template as delete_dynamic_template,
     list_templates as list_dynamic_templates,
     load_template as load_dynamic_template,
     save_template as save_dynamic_template,
@@ -68,6 +69,10 @@ from services.asset_access import (
     require_work_owner,
 )
 from services.template_preview import render_template_preview
+from services.account_bootstrap import (
+    KEY_ENV as ACCOUNT_BUNDLE_KEY_ENV,
+    bootstrap_account_bundle,
+)
 from services.job_concurrency import (
     background_generation_slot,
     limit_image_jobs,
@@ -181,6 +186,22 @@ def _checked_asset_path(url: str, request: Request) -> Path:
 app.include_router(auth_router)
 app.include_router(works_router)
 init_db()
+_account_bootstrap = bootstrap_account_bundle()
+if _account_bootstrap["status"] in {"imported", "already_imported"}:
+    print(
+        "账号迁移包状态："
+        f"{_account_bootstrap['status']}，作品数：{_account_bootstrap.get('works', 0)}",
+        flush=True,
+    )
+elif (
+    _account_bootstrap.get("reason") == "key_missing"
+    and os.getenv("SMARTMERCH_RUNTIME_DIR")
+):
+    print(
+        "账号迁移包已随代码部署，但尚未配置 "
+        f"{ACCOUNT_BUNDLE_KEY_ENV}，本次未自动导入。",
+        flush=True,
+    )
 
 
 def _public(path: Path) -> str:
@@ -588,6 +609,21 @@ def update_poster_template(template_id: str, payload: dict[str, Any]):
     except Exception as error:
         print(f"模板预览图生成失败（{template_id}）：{error}", flush=True)
     return saved
+
+
+@app.delete("/api/templates/{template_id}", dependencies=[Depends(get_current_user)])
+def delete_poster_template(template_id: str):
+    if _is_builtin_template(template_id):
+        raise HTTPException(403, "系统内置模板只读，不能删除。")
+    try:
+        removed = delete_dynamic_template(template_id, DYNAMIC_TEMPLATE_DIR)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except OSError as error:
+        raise HTTPException(500, f"删除模板失败：{error}") from error
+    return {"ok": True, "templateId": removed}
 
 
 @app.get("/api/generation-jobs/{job_id}")

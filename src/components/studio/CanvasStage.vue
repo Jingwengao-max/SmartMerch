@@ -117,8 +117,8 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
 
 <template>
   <div
-    class="flex h-full w-full justify-center overflow-x-hidden overflow-y-auto p-5 md:p-8"
-    :class="state.generated ? 'items-start' : 'items-center'"
+    class="flex h-full min-h-0 w-full min-w-0 justify-center overflow-x-hidden p-5 md:p-8"
+    :class="state.generated ? 'items-start overflow-y-auto xl:overflow-y-hidden' : 'items-center overflow-y-auto'"
   >
     <!-- 步骤 0：上传 -->
     <div v-if="step === 0" class="w-full max-w-xl">
