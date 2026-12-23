@@ -53,16 +53,15 @@ class PosterPipelineTests(unittest.TestCase):
         self.assertGreaterEqual(len(catalog), 15)
         self.assertEqual(len(catalog), len(FONT_CATALOG))
         self.assertEqual(len({item["id"] for item in catalog}), len(catalog))
-        for font_id in FONT_CATALOG:
-            path = resolve_font_path(font_id, 700)
-            self.assertTrue(path.is_file(), path)
-            font = load_font(32, 700, font_id)
-            left, top, right, bottom = font.getbbox("海报")
-            self.assertGreater(right - left, 0)
-            self.assertGreater(bottom - top, 0)
-            left, top, right, bottom = font.getbbox("Poster")
-            self.assertGreater(right - left, 0)
-            self.assertGreater(bottom - top, 0)
+        for font_id, metadata in FONT_CATALOG.items():
+            for weight, expected in metadata["weights"].items():
+                with self.subTest(font_id=font_id, weight=weight):
+                    self.assertEqual(resolve_font_path(font_id, weight), expected)
+                    font = load_font(32, weight, font_id)
+                    for text in ("海报", "Poster"):
+                        left, top, right, bottom = font.getbbox(text)
+                        self.assertGreater(right - left, 0)
+                        self.assertGreater(bottom - top, 0)
         self.assertIn("noto-sans", resolve_font_path("hei").name)
 
     def test_translation_reuses_unified_ai_configuration(self):
