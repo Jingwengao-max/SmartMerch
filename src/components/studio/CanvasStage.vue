@@ -12,6 +12,7 @@ const {
   selectedStyle,
   previewTitle,
   setFile,
+  onPreviewError,
   updateEditorDocument,
   applyManualCutout,
 } = useStudio()
@@ -156,21 +157,22 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
           <img :src="state.image" alt="商品" class="w-full" />
           <div class="absolute inset-0 flex items-center justify-center bg-paper/70">
             <p class="flex items-center gap-2 text-sm text-ink-soft">
-              <span class="dot-pulse"></span> 正在识别商品主体…
+              <span class="dot-pulse"></span> {{ state.cutoutProgress }}
             </p>
           </div>
         </div>
         <figure v-else>
           <div class="flex justify-center border border-warm-300">
             <div class="cutout-checkerboard flex justify-center">
-              <img :src="state.image" alt="商品" class="block max-h-96 max-w-full object-contain" />
+              <img :src="state.image" alt="商品" @error="onPreviewError" class="block max-h-96 max-w-full object-contain" />
             </div>
           </div>
           <figcaption class="mt-3 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.18em]">
             <span class="flex items-center gap-3">
-              <span class="text-sage">✓ 已去除背景</span>
+              <span v-if="state.bgRemoved" class="text-sage">✓ 已去除背景</span>
+              <span v-else class="text-ink-soft">原图 · 尚未去除背景</span>
               <button
-                v-if="state.uploadJobId && state.originalImage"
+                v-if="state.bgRemoved && state.uploadJobId && state.originalImage"
                 type="button"
                 class="btn-rect px-3 py-1 text-xs"
                 @click="painterOpen = true"

@@ -232,6 +232,7 @@ let assetSessionRequest: Promise<void> | undefined
 
 function ensureAssetSession(): Promise<void> {
   assetSessionRequest ??= fetch(`${API_BASE}/api/asset-session`, {
+    signal: AbortSignal.timeout(15_000),
     method: 'POST',
     credentials: 'include',
   }).then((response) => {
@@ -276,7 +277,7 @@ export async function renderEditorBackground(input: {
   )
 }
 
-export async function cutoutProduct(file: File) {
+export async function cutoutProduct(file: File, signal?: AbortSignal) {
   await ensureAssetSession()
   const body = new FormData()
   body.append('image', file)
@@ -286,7 +287,7 @@ export async function cutoutProduct(file: File) {
     cutoutUrl: string
     editorCutoutUrl?: string
   }>(
-    await fetch(`${API_BASE}/api/cutout`, { method: 'POST', credentials: 'include', body })
+    await fetch(`${API_BASE}/api/cutout`, { method: 'POST', credentials: 'include', body, signal })
   )
 }
 
@@ -306,6 +307,7 @@ export async function refineCutout(input: {
     manual: boolean
   }>(
     await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(input.jobId)}/refine-cutout`, {
+      signal: AbortSignal.timeout(60_000),
       credentials: 'include',
       method: 'POST',
       body,

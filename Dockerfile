@@ -10,6 +10,9 @@ RUN npm run build
 FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    OMP_NUM_THREADS=2 \
+    PRODUCT_CUTOUT_PRELOAD=1 \
+    PRODUCT_CUTOUT_MODEL=isnet-general-use \
     U2NET_HOME=/opt/smartmerch-models \
     SMARTMERCH_RUNTIME_DIR=/data
 WORKDIR /app
@@ -19,7 +22,7 @@ RUN apt-get update \
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 RUN mkdir -p "$U2NET_HOME" \
-    && python -c "from rembg import new_session; new_session('u2net')"
+    && python -c "from rembg import new_session; new_session('u2net'); new_session('isnet-general-use')"
 COPY backend ./backend
 COPY --from=frontend /app/dist ./dist
 # The backend renders text with Fontsource WOFF files at runtime. Keep the

@@ -1,10 +1,13 @@
 """商品照片 → 自动抠图 → 模板库评分选优 → PNG 海报。"""
 
 import argparse
+import logging
 import json
 import os
 import shutil
 import sys
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +31,11 @@ ROOT = Path(__file__).resolve().parent
 OUTPUT_DIR = ROOT / "output"
 _REMBG_SESSION = None
 _REMBG_MODEL = ""
+_REMBG_REQUESTED = ""
+_REMBG_INIT_LOCK = threading.Lock()
+# Bound concurrent ONNX working sets on CPU-only deployments.
+_REMBG_INFERENCE = threading.Lock()
+_LOG = logging.getLogger("uvicorn.error")
 
 
 def _alpha_bbox_coverage(image: Image.Image) -> float:
@@ -36,7 +44,7 @@ def _alpha_bbox_coverage(image: Image.Image) -> float:
     if not bounds:
         return 0.0
     cropped = alpha.crop(bounds)
-    visible = sum(1 for value in cropped.get_flattened_data() if value > 16)
+    visible = sum(cropped.histogram()[17:])
     return visible / max(1, cropped.width * cropped.height)
 
 
@@ -49,16 +57,14 @@ def _needs_background_removal(image: Image.Image) -> bool:
 
 def _detect_border_background(image: Image.Image) -> tuple[int, int, int] | None:
     """Detect a uniform studio backdrop from the four outer strips."""
-    rgba = image.convert("RGBA")
-    pixels = np.asarray(rgba, dtype=np.uint8)
-    height, width = pixels.shape[:2]
-    band = max(3, round(min(width, height) * 0.035))
-    sides = (
-        pixels[:band, :],
-        pixels[height - band:, :],
-        pixels[:, :band],
-        pixels[:, width - band:],
-    )
+    rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+    width, height = rgba.size
+    band = min(width, height, max(3, round(min(width, height) * 0.035)))
+    sides = [
+        np.asarray(rgba.crop(box))
+        for box in ((0, 0, width, band), (0, height - band, width, height),
+                    (0, 0, band, height), (width - band, 0, width, height))
+    ]
     visible_sides = [side[side[..., 3] > 16] for side in sides]
     visible = [side for side in visible_sides if side.size]
     if not visible:
@@ -66,16 +72,18 @@ def _detect_border_background(image: Image.Image) -> tuple[int, int, int] | None
     samples = np.concatenate(visible, axis=0)
     if samples.shape[0] / max(1, sum(side.shape[0] * side.shape[1] for side in sides)) < 0.65:
         return None
-    quantized = samples[:, :3] // 8
-    colors, counts = np.unique(quantized, axis=0, return_counts=True)
-    dominant = colors[int(np.argmax(counts))]
-    in_bin = np.all(quantized == dominant, axis=1)
+    # Pack the same 5-bit RGB bins into integers instead of sorting RGB tuples.
+    red, green, blue = (samples[:, :3].astype(np.uint16) >> 3).T
+    bins = (red << 10) | (green << 5) | blue
+    counts = np.bincount(bins)
+    dominant = int(counts.argmax())
+    if counts[dominant] < 0.78 * len(samples):
+        return None
+    in_bin = bins == dominant
     color = tuple(
         int(round(value))
         for value in np.median(samples[in_bin, :3], axis=0)
     )
-    if np.mean(in_bin) < 0.78:
-        return None
     side_supports = []
     for side in visible_sides:
         if not side.size:
@@ -91,28 +99,34 @@ def _remove_uniform_background(
     background: tuple[int, int, int],
 ) -> tuple[Image.Image, int]:
     """Chroma-key a studio backdrop and decontaminate semi-transparent edges."""
-    rgba = image.convert("RGBA")
-    pixels = np.asarray(rgba, dtype=np.uint8).copy()
-    rgb = pixels[..., :3].astype(np.int32)
-    background_array = np.asarray(background, dtype=np.int32)
-    distance = np.sqrt(np.sum((rgb - background_array) ** 2, axis=-1))
-    original_alpha = pixels[..., 3].astype(np.float32)
-    feather = np.clip((distance - 4.0) / 16.0, 0.0, 1.0)
-    next_alpha = np.rint(original_alpha * feather)
-    alpha_fraction = (next_alpha / 255.0)[..., None]
-    source_rgb = pixels[..., :3].astype(np.float32)
-    safe_alpha = np.maximum(alpha_fraction, 1e-4)
-    foreground = (
-        source_rgb - (1.0 - alpha_fraction) * background_array.astype(np.float32)
-    ) / safe_alpha
-    pixels[..., :3] = np.where(
-        next_alpha[..., None] > 0,
-        np.clip(np.rint(foreground), 0, 255),
-        0,
-    ).astype(np.uint8)
-    pixels[..., 3] = next_alpha.astype(np.uint8)
-    removed = int(np.count_nonzero(original_alpha > 16) - np.count_nonzero(next_alpha > 16))
-    return Image.fromarray(pixels, "RGBA"), removed
+    rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+    result = Image.new("RGBA", rgba.size)
+    bg = np.asarray(background, dtype=np.int32)
+    removed = 0
+    # Each pixel is independent. Bound scratch arrays without shrinking the image.
+    rows = max(1, 262144 // rgba.width)
+    for y in range(0, rgba.height, rows):
+        tile = rgba.crop((0, y, rgba.width, min(y + rows, rgba.height)))
+        pixels = np.array(tile)
+        delta = pixels[..., :3].astype(np.int32) - bg
+        squared = np.einsum("ijk,ijk->ij", delta, delta)
+        alpha = pixels[..., 3]
+        before = np.count_nonzero(alpha > 16)
+        # Distance <= 4 is transparent, >= 20 is unchanged for opaque pixels.
+        pixels[squared <= 16] = 0
+        blend = (squared > 16) & ((squared < 400) | (alpha < 255))
+        if blend.any():
+            edge = pixels[blend]
+            feather = np.clip((np.sqrt(squared[blend].astype(np.float64)) - 4) / 16, 0, 1)
+            edge[:, 3] = np.rint(edge[:, 3] * feather)
+            fraction = edge[:, 3:4].astype(np.float64) / 255
+            rgb = (edge[:, :3] - (1 - fraction) * bg) / np.maximum(fraction, 1e-4)
+            edge[:, :3] = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+            edge[edge[:, 3] == 0] = 0
+            pixels[blend] = edge
+        removed += before - np.count_nonzero(alpha > 16)
+        result.paste(Image.fromarray(pixels), (0, y))
+    return result, int(removed)
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -150,58 +164,55 @@ def _segmentation_input(image: Image.Image) -> Image.Image:
     return resized
 
 
-def _rembg_model_cached(model: str) -> bool:
+def _product_session(new_session):
+    global _REMBG_MODEL, _REMBG_REQUESTED, _REMBG_SESSION
+    requested = _cutout_model_name()
+    with _REMBG_INIT_LOCK:
+        # Remember which configuration selected the fallback, not just its name.
+        if _REMBG_SESSION is not None and _REMBG_REQUESTED == requested:
+            return _REMBG_SESSION
+        last_error = None
+        for model in dict.fromkeys((requested, "isnet-general-use", "u2net")):
+            started = time.perf_counter()
+            try:
+                session = new_session(model)
+            except Exception as error:
+                last_error = error
+                _LOG.warning("cutout model=%s load_failed=%s", model, type(error).__name__)
+                continue
+            _REMBG_SESSION = session
+            _REMBG_MODEL = model
+            _REMBG_REQUESTED = requested
+            _LOG.info("cutout model=%s load_ms=%.0f", model, (time.perf_counter() - started) * 1000)
+            return session
+        raise RuntimeError("无法加载商品抠图模型。") from last_error
+
+
+def preload_product_model() -> None:
+    """Use the same initialization path as uploads, without blocking API startup."""
     try:
-        from rembg.sessions import sessions_class
-    except ImportError:
-        return False
-    session_class = next(
-        (item for item in sessions_class if item.name() == model),
-        None,
-    )
-    if session_class is None:
-        return False
-    return session_class.resolve_existing(f"{model}.onnx") is not None
+        from rembg import new_session
+        _product_session(new_session)
+    except Exception:
+        _LOG.exception("cutout preload failed; the next upload can retry")
 
 
 def _run_rembg(image: Image.Image) -> Image.Image:
-    global _REMBG_MODEL, _REMBG_SESSION
     try:
         from rembg import new_session, remove
     except ImportError as error:
-        raise RuntimeError(
-            "普通照片需要安装自动抠图依赖：py -m pip install \"rembg[cpu]\""
-        ) from error
-    requested = _cutout_model_name()
-    candidates = list(dict.fromkeys([
-        requested,
-        "isnet-general-use",
-        "u2net",
-    ]))
-    if _REMBG_SESSION is None or _REMBG_MODEL != requested:
-        _REMBG_SESSION = None
-        last_error: Exception | None = None
-        for model in candidates:
-            if _rembg_model_cached(model):
-                print(f"正在加载本地抠图模型：{model}", flush=True)
-            else:
-                print(
-                    f"首次使用抠图模型 {model}，正在下载并加载……",
-                    flush=True,
-                )
-            try:
-                _REMBG_SESSION = new_session(model)
-                _REMBG_MODEL = model
-                break
-            except Exception as error:
-                last_error = error
-        if _REMBG_SESSION is None:
-            raise RuntimeError("无法加载商品抠图模型。") from last_error
+        raise RuntimeError("普通照片需要安装 rembg[cpu]。") from error
+    session = _product_session(new_session)
+    with _REMBG_INFERENCE:
+        return _segment_product(image, session, remove)
+
+
+def _segment_product(image, session, remove) -> Image.Image:
     def remove_once(*, alpha_matting: bool, post_process_mask: bool,
                     vitmatte: bool = False) -> Image.Image:
         return remove(
             image,
-            session=_REMBG_SESSION,
+            session=session,
             alpha_matting=alpha_matting,
             alpha_matting_foreground_threshold=240,
             alpha_matting_background_threshold=10,
@@ -236,37 +247,56 @@ def _run_rembg(image: Image.Image) -> Image.Image:
     return remove_once(alpha_matting=True, post_process_mask=False)
 
 
-def cutout(source, target, alpha_target=None):
+def cutout(source, target, alpha_target=None, *, timings=None):
     """Use genuine cutouts, but rembg images whose transparency is only a margin."""
+    last = time.perf_counter()
+
+    def mark(stage):
+        nonlocal last
+        now = time.perf_counter()
+        if timings is not None:
+            timings[stage] = round((now - last) * 1000)
+        last = now
+
     with Image.open(source) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGBA")
+    mark("decode")
+
     removed_background = _needs_background_removal(image)
     if removed_background:
         background = _detect_border_background(image)
+        mark("detect")
         keyed = None
         if background is not None:
             keyed, removed = _remove_uniform_background(image, background)
-            if removed < max(32, round(image.width * image.height * 0.01)):
+            mark("key")
+            # Near-white products can otherwise disappear into a white background.
+            if (removed < max(32, round(image.width * image.height * 0.01))
+                    or keyed.getchannel("A").getextrema()[1] < 128):
                 keyed = None
         if keyed is not None:
             image = keyed
         else:
             original_size = image.size
             image = _run_rembg(_segmentation_input(image))
+            mark("segment")
             if image.size != original_size:
                 image = image.resize(original_size, Image.Resampling.LANCZOS)
+    mark("resize_or_alpha")
     bounds = image.getchannel("A").getbbox()
     if not bounds:
         raise RuntimeError("未识别到商品主体，请换一张主体清晰的图片。")
     if alpha_target is not None:
         target_alpha = Path(alpha_target)
         target_alpha.parent.mkdir(parents=True, exist_ok=True)
-        image.save(target_alpha)
+        image.save(target_alpha, compress_level=2)
+        mark("editor_png")
     image = image.crop(bounds)
     if removed_background:
         image = _soften_alpha_edges(image)
     target.parent.mkdir(parents=True, exist_ok=True)
-    image.save(target)
+    image.save(target, compress_level=3)
+    mark("output_png")
     return image
 
 

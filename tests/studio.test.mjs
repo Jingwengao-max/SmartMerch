@@ -6,13 +6,16 @@ import { createServer } from 'vite'
 const api = {}
 const storage = new Map()
 globalThis.window = {
-  setInterval, clearInterval, setTimeout, confirm: () => true,
+  setInterval, clearInterval, setTimeout, clearTimeout, confirm: () => true,
   location: { href: 'https://studio.example/studio', origin: 'https://studio.example' },
   sessionStorage: {
     setItem: (key, value) => storage.set(key, value),
     getItem: key => storage.get(key),
     removeItem: key => storage.delete(key),
   },
+}
+globalThis.Image = class {
+  async decode() {}
 }
 globalThis.studioApi = api
 const server = await createServer({
@@ -50,7 +53,7 @@ test('a late download cannot overwrite the next product', async () => {
       downloading.resolve()
       await gate.promise
     }
-    return new Blob([name])
+    return new Blob([name], { type: 'image/png' })
   } })
   const first = studio.setFile(file('A'))
   await downloading.promise
@@ -131,7 +134,7 @@ test('cutout and copy operations still reference the original upload after gener
     ids.push(input.jobId)
     return { cutoutUrl: 'refined' }
   }
-  globalThis.fetch = async () => ({ ok: true, blob: async () => new Blob(['refined']) })
+  globalThis.fetch = async () => ({ ok: true, blob: async () => new Blob(['refined'], { type: 'image/png' }) })
   api.generateTemplateCopy = api.refineTemplateCopy = async input => {
     ids.push(input.jobId)
     return { copywriting: [{ title: 'new' }], warning: '' }
@@ -337,4 +340,112 @@ test('recovery of a running job keeps the template and upload for the next gener
   studio.reset()
   await Promise.resolve()
   assert.equal(storage.size, 0)
+})
+
+function mockCutoutDelays(t) {
+  t.mock.method(window, 'setTimeout', (fn, delay) => {
+    if (delay === 500) fn()
+    return 0
+  })
+}
+
+test('404, gateway errors and HTML results show the original, never a successful cutout', async t => {
+  mockCutoutDelays(t)
+  for (const status of [404, 502, 200]) {
+    let attempts = 0
+    globalThis.fetch = async () => {
+      attempts++
+      return new Response('<html>error</html>', { status, headers: { 'content-type': 'text/html' } })
+    }
+    await studio.setFile(file('product.png'))
+    assert.equal(attempts, 2)
+    assert.equal(state.removing, false)
+    assert.equal(state.image, state.originalImage)
+    assert.equal(state.bgRemoved, false)
+    assert.equal(state.cutoutFile, null)
+    assert.equal(state.uploadJobId, '')
+    assert.equal(studio.canNext.value, false)
+    assert.ok(state.error)
+  }
+})
+
+test('failure to decode a PNG releases temporary URLs and the retry button reuses the file', async t => {
+  mockCutoutDelays(t)
+  const revoked = t.mock.method(URL, 'revokeObjectURL')
+  globalThis.fetch = async () => new Response(new Blob(['preview'], { type: 'image/png' }))
+  const decode = t.mock.method(Image.prototype, 'decode', async () => {
+    throw new DOMException('broken', 'EncodingError')
+  })
+  await studio.setFile(file('broken.png'))
+  assert.equal(state.bgRemoved, false)
+  assert.equal(state.image, state.originalImage)
+  assert.ok(revoked.mock.callCount() >= 2)
+  assert.match(state.error, /损坏/)
+  decode.mock.restore()
+  const original = state.sourceFile
+  await studio.retryCutout()
+  assert.equal(state.sourceFile, original)
+  assert.equal(state.bgRemoved, true)
+  assert.equal(state.error, '')
+  assert.equal(studio.canNext.value, true)
+  assert.notEqual(state.image, state.originalImage)
+  assert.match(state.image, /^blob:/)
+})
+
+test('transient result failure retries GET without repeating upload and reuses a blob preview', async t => {
+  mockCutoutDelays(t)
+  const upload = t.mock.method(api, 'cutoutProduct')
+  let gets = 0
+  globalThis.fetch = async (_, options) => {
+    assert.equal(options.credentials, 'include')
+    if (++gets === 1) throw new TypeError('network')
+    return new Response(new Blob(['preview'], { type: 'image/png' }))
+  }
+  await studio.setFile(file('retry.png'))
+  assert.equal(gets, 2)
+  assert.equal(upload.mock.callCount(), 1)
+  assert.match(state.image, /^blob:/)
+  assert.equal(state.cutoutUrl, 'retry.png')
+  assert.equal(await state.cutoutFile.text(), 'preview')
+  studio.onPreviewError({ target: { getAttribute: () => state.image } })
+  assert.equal(state.bgRemoved, false)
+  assert.equal(state.image, state.originalImage)
+})
+
+test('upload timeout leaves the original file and exits progress', async t => {
+  t.mock.method(api, 'cutoutProduct', async (_, signal) => {
+    assert.ok(signal instanceof AbortSignal)
+    throw new DOMException('time limit', 'TimeoutError')
+  })
+  await studio.setFile(file('slow.png'))
+  assert.match(state.error, /超时/)
+  assert.equal(state.removing, false)
+  assert.equal(state.image, state.originalImage)
+  assert.equal(state.bgRemoved, false)
+  assert.equal(state.cutoutProgress, '')
+})
+
+test('replacing an in-flight upload aborts it and the successful image downloads only once', async t => {
+  let firstSignal
+  t.mock.method(api, 'cutoutProduct', async (image, signal) => {
+    if (image.name === 'first.png') {
+      firstSignal = signal
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+    }
+    return { jobId: 'second', cutoutUrl: '/generated/second/product_cutout.png' }
+  })
+  let count = 0
+  globalThis.fetch = async () => {
+    count++
+    return new Response(new Blob(['second'], { type: 'image/png' }))
+  }
+  const first = studio.setFile(file('first.png'))
+  await studio.setFile(file('second.png'))
+  await first
+  assert.equal(firstSignal.aborted, true)
+  assert.equal(state.uploadJobId, 'second')
+  assert.equal(state.error, '')
+  assert.equal(count, 1)
+  assert.match(state.image, /^blob:/)
+  studio.reset()
 })

@@ -31,6 +31,7 @@ const {
   startGenerate,
   reset,
   setFile,
+  retryCutout,
   textValue,
   setText,
   listValue,
@@ -125,12 +126,16 @@ async function removeTemplate(item: PosterTemplateSummary) {
           <li>· 商品越清晰，效果越好</li>
         </ul>
         <div v-if="state.image && state.removing" class="flex items-center gap-2 text-sm text-ink-soft">
-          <span class="dot-pulse"></span> 正在识别商品主体…
+          <span class="dot-pulse"></span> {{ state.cutoutProgress }}
         </div>
         <div v-else-if="state.bgRemoved" class="flex items-center gap-2 text-sm text-sage">
           <span class="font-mono">✓</span> 已识别商品主体 · 背景已去除
         </div>
-        <p v-if="state.error" class="text-sm text-red-700">{{ state.error }}</p>
+        <p v-if="state.error" role="alert" class="text-sm text-red-700">{{ state.error }}</p>
+        <button
+          v-if="state.sourceFile && !state.removing && !state.bgRemoved"
+          type="button" class="btn-rect" @click="retryCutout"
+        >重新抠图</button>
       </div>
 
       <!-- 1 风格 -->

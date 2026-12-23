@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import io
+import logging
+import shutil
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, Response, UploadFile
 from PIL import Image, ImageOps
 
 from cloud_persistence import save_job
@@ -18,6 +21,7 @@ from services.asset_access import create_job, require_job
 from services.job_concurrency import limit_image_jobs
 
 
+_LOG = logging.getLogger("uvicorn.error")
 ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 
 
@@ -41,7 +45,10 @@ def create_cutout_router(
     router = APIRouter(tags=["cutout"])
 
     @router.post("/api/cutout", dependencies=[Depends(limit_image_jobs)])
-    def cutout_product(request: Request, response: Response, image: UploadFile = File(...)):
+    def cutout_product(
+        request: Request, response: Response, background: BackgroundTasks,
+        image: UploadFile = File(...),
+    ):
         """Cut out an uploaded product and retain a full-size editor image."""
         suffix = Path(image.filename or "product.png").suffix.lower()
         if suffix not in ALLOWED_IMAGE_SUFFIXES:
@@ -50,18 +57,27 @@ def create_cutout_router(
         job_dir = generated_dir / job_id
         create_job(job_dir, request, response)
         source = job_dir / f"source{suffix}"
-        source.write_bytes(image.file.read())
+        timings = {}
+        started = time.perf_counter()
         try:
+            with source.open("wb") as stream:
+                shutil.copyfileobj(image.file, stream, length=1024 * 1024)
+            timings["store"] = round((time.perf_counter() - started) * 1000)
             product_path = job_dir / "product_cutout.png"
             editor_cutout_path = job_dir / "product_cutout_full.png"
-            product = cutout(source, product_path, alpha_target=editor_cutout_path)
+            product = cutout(source, product_path, alpha_target=editor_cutout_path, timings=timings)
+            feature_start = time.perf_counter()
             features = extract_product_features(product)
-            save_job({
+            timings["features"] = round((time.perf_counter() - feature_start) * 1000)
+            background.add_task(save_job, {
                 "job_id": job_id,
                 "status": "cutout_ready",
                 "image_name": image.filename or "product.png",
                 "product_features": features,
             })
+            response.headers["Server-Timing"] = ", ".join(
+                f"{stage};dur={ms}" for stage, ms in timings.items()
+            )
             return {
                 "jobId": job_id,
                 "imageName": image.filename or "product.png",
@@ -70,7 +86,11 @@ def create_cutout_router(
                 "productFeatures": features,
             }
         except Exception as error:
+            _LOG.exception("cutout job=%s failed", job_id)
             raise HTTPException(500, f"自动抠图失败：{error}") from error
+        finally:
+            _LOG.info("cutout job=%s total_ms=%.0f stages_ms=%s",
+                      job_id, (time.perf_counter() - started) * 1000, timings)
 
     @router.post("/api/jobs/{job_id}/refine-cutout", dependencies=[Depends(limit_image_jobs)])
     def refine_cutout(

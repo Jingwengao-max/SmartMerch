@@ -24,6 +24,7 @@ import {
   type PosterTemplate,
   type PosterTemplateSummary,
 } from '@/services/posterApi'
+import { readCutoutPreview } from '@/services/cutoutPreview'
 import type { WorkDetail } from '@/services/worksApi'
 import editorialPreview from '@/assets/images/works/showcase-2-magazine.png'
 import simplePreview from '@/assets/images/works/showcase-4-minimal.jpg'
@@ -121,6 +122,7 @@ const state = reactive({
   cutoutManuallyRefined: false,
   jobId: '',
   removing: false,
+  cutoutProgress: '',
   refiningCutout: false,
   bgRemoved: false,
   analyzing: false,
@@ -188,23 +190,51 @@ const canNext = computed(() => {
   return false
 })
 
+let activeCutout: AbortController | undefined
+
+function releaseProduct() {
+  activeCutout?.abort()
+  activeCutout = undefined
+  for (const url of new Set([state.image, state.originalImage])) {
+    if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
+  }
+}
+
+function replacePreview(preview: string) {
+  const previous = state.image
+  state.image = preview
+  if (previous?.startsWith('blob:') && previous !== state.originalImage) {
+    URL.revokeObjectURL(previous)
+  }
+}
+
+function onPreviewError(event: Event) {
+  const image = event.target as HTMLImageElement
+  if (image.getAttribute('src') !== state.image || !state.bgRemoved) return
+  state.bgRemoved = false
+  state.cutoutUrl = ''
+  state.editorCutoutUrl = ''
+  state.cutoutFile = null
+  state.error = state.sourceFile ? '抠图预览加载失败，请重试。' : '抠图已失效，请重新上传商品。'
+  replacePreview(state.originalImage)
+}
+
 async function setFile(file: File) {
   if (!file?.type.startsWith('image/')) return
   if ((state.image || state.generated || state.generating || pendingGeneration.value) &&
       !window.confirm('更换商品会清除当前海报和未保存的编辑，确定继续吗？')) return
   step.value = 0
   clearPendingGeneration()
-  if (state.image?.startsWith('blob:')) URL.revokeObjectURL(state.image)
-  if (state.originalImage.startsWith('blob:')) URL.revokeObjectURL(state.originalImage)
+  releaseProduct()
   // 替换商品图 = 开始新创作：断开与旧作品的关联。
   state.editingWorkId = null
-  const generation = ++state.editGeneration
-  const isCurrent = () => state.editGeneration === generation
+  state.editGeneration++
+  const original = URL.createObjectURL(file)
   Object.assign(state, {
     editorDocument: null,
     sourceFile: file,
-    image: URL.createObjectURL(file),
-    originalImage: URL.createObjectURL(file),
+    image: original,
+    originalImage: original,
     imageName: file.name,
     cutoutUrl: '',
     editorCutoutUrl: '',
@@ -226,35 +256,66 @@ async function setFile(file: File) {
     aiWarning: '',
   })
 
-  const cutoutTask = cutoutProduct(file)
-    .then(async (result) => {
-      if (!isCurrent()) return
-      state.jobId = result.jobId
-      state.uploadJobId = result.jobId
-      state.cutoutUrl = assetUrl(result.cutoutUrl)
-      state.editorCutoutUrl = assetUrl(result.editorCutoutUrl || result.cutoutUrl)
-      state.image = state.cutoutUrl
-      const cutoutResponse = await fetch(state.cutoutUrl, { cache: 'no-store' })
-      if (!cutoutResponse.ok) throw new Error('读取透明商品图失败。')
-      const cutoutBlob = await cutoutResponse.blob()
-      if (!isCurrent()) return
-      const safeName = state.imageName.replace(/\.[^.]+$/, '') || 'product'
-      state.cutoutFile = new File([cutoutBlob], `${safeName}-cutout.png`, {
-        type: 'image/png',
-      })
-      state.cutoutManuallyRefined = false
-      state.bgRemoved = true
-    })
-    .catch((error: Error) => {
-      if (!isCurrent()) return
-      state.error = error.message
-      state.bgRemoved = false
-    })
-    .finally(() => {
-      if (isCurrent()) state.removing = false
-    })
+  await runCutout(file)
+}
 
-  await cutoutTask
+async function retryCutout() {
+  if (state.removing || state.bgRemoved || !state.sourceFile) return
+  await runCutout(state.sourceFile)
+}
+
+async function runCutout(file: File) {
+  const controller = new AbortController()
+  activeCutout = controller
+  const current = () => activeCutout === controller
+  state.removing = true
+  state.error = ''
+  state.cutoutProgress = '正在上传并识别商品主体…'
+  const timeout = AbortSignal.timeout(90_000)
+  const signal = AbortSignal.any([controller.signal, timeout])
+  const slow = window.setTimeout(() => {
+    if (current()) state.cutoutProgress = '处理时间较长，正在等待服务器返回结果…'
+  }, 12_000)
+  try {
+    const result = await cutoutProduct(file, signal)
+    if (!current()) return
+    window.clearTimeout(slow)
+    if (!result?.jobId || !result.cutoutUrl) throw new Error('未收到有效的抠图结果。')
+    const url = assetUrl(result.cutoutUrl)
+    state.cutoutProgress = '正在读取透明商品图…'
+    const { blob, preview } = await readCutoutPreview(url, signal, () => {
+      if (current()) state.cutoutProgress = '读取失败，正在重试…'
+    })
+    if (!current()) {
+      URL.revokeObjectURL(preview)
+      return
+    }
+    const name = file.name.replace(/\.[^.]+$/, '') || 'product'
+    state.cutoutFile = new File([blob], `${name}-cutout.png`, { type: 'image/png' })
+    state.jobId = state.uploadJobId = result.jobId
+    state.cutoutUrl = url
+    state.editorCutoutUrl = assetUrl(result.editorCutoutUrl || result.cutoutUrl)
+    replacePreview(preview)
+    state.bgRemoved = true
+  } catch (error) {
+    if (!current()) return
+    state.bgRemoved = false
+    replacePreview(state.originalImage)
+    if (timeout.aborted || (error instanceof DOMException && error.name === 'TimeoutError')) {
+      state.error = '等待抠图超时，原图已保留，请稍后重试。'
+    } else if (error instanceof TypeError) {
+      state.error = '网络连接中断，请检查网络后重试。'
+    } else {
+      state.error = error instanceof Error ? error.message : '自动抠图失败，请重试。'
+    }
+  } finally {
+    window.clearTimeout(slow)
+    if (current()) {
+      activeCutout = undefined
+      state.removing = false
+      state.cutoutProgress = ''
+    }
+  }
 }
 
 async function applyManualCutout(keepMask: Blob, eraseMask: Blob) {
@@ -269,10 +330,12 @@ async function applyManualCutout(keepMask: Blob, eraseMask: Blob) {
       keepMask,
       eraseMask,
     })
-    const response = await fetch(assetUrl(result.cutoutUrl), { cache: 'no-store', credentials: 'include' })
-    if (!response.ok) throw new Error('读取手动抠图结果失败。')
-    const blob = await response.blob()
     if (!isCurrent()) return
+    const { blob, preview } = await readCutoutPreview(assetUrl(result.cutoutUrl), AbortSignal.timeout(45_000))
+    if (!isCurrent()) {
+      URL.revokeObjectURL(preview)
+      return
+    }
     const safeName = state.imageName.replace(/\.[^.]+$/, '') || 'product'
     state.cutoutFile = new File([blob], `${safeName}-manual.png`, {
       type: 'image/png',
@@ -281,7 +344,7 @@ async function applyManualCutout(keepMask: Blob, eraseMask: Blob) {
     state.editorCutoutUrl = `${assetUrl(
       result.editorCutoutUrl || result.cutoutUrl,
     )}?v=${Date.now()}`
-    state.image = state.cutoutUrl
+    replacePreview(preview)
     state.cutoutManuallyRefined = true
     state.bgRemoved = true
   } catch (error) {
@@ -693,8 +756,7 @@ async function resumePendingGeneration(): Promise<boolean> {
 
 function reset() {
   clearPendingGeneration()
-  if (state.image?.startsWith('blob:')) URL.revokeObjectURL(state.image)
-  if (state.originalImage.startsWith('blob:')) URL.revokeObjectURL(state.originalImage)
+  releaseProduct()
   state.editingWorkId = null
   state.editGeneration++
   Object.assign(state, {
@@ -739,6 +801,7 @@ function consumePendingOpenWork(): WorkDetail | null {
 }
 
 async function loadSavedWork(detail: WorkDetail) {
+  releaseProduct()
   clearPendingGeneration()
   state.editGeneration++
   state.editingWorkId = detail.id
@@ -792,7 +855,7 @@ export function useStudio() {
     loadingTemplates: computed(() => state.loadingTemplates),
     loadingTemplateDetail: computed(() => state.loadingTemplateDetail),
     isDynamicTemplate, selectDynamicTemplate, loadDynamicTemplates, loadStyleSpecs,
-    setFile, next, back, goTo, applyCopywriting, generateCopySuggestions, translateName,
+    setFile, retryCutout, onPreviewError, next, back, goTo, applyCopywriting, generateCopySuggestions, translateName,
     applyManualCutout,
     refineCopywriting, selectCandidate, textValue, setText, listValue, setList,
     updateEditorDocument, pendingGeneration, startGenerate, resumePendingGeneration, reset,

@@ -46,9 +46,18 @@ Windows 上建议使用 Node.js 22 和 Python 3.12。从仓库根目录打开 Po
 | `AI_TEXT_MODEL` | 为支持的流程指定独立文本模型 |
 | `AI_IMAGE_API_URL`、`AI_IMAGE_API_KEY`、`AI_IMAGE_MODEL` | 动态模板的装饰素材生成 |
 | `AI_IMAGE_API_FORMAT` | 选择 OpenAI 兼容或 DashScope 图片接口格式 |
+| `PRODUCT_CUTOUT_MODEL` | 商品分割默认使用 `isnet-general-use`，也可指定 `u2net` |
+| `PRODUCT_CUTOUT_PRELOAD` | Docker 默认设为 1，启动时在后台加载商品模型。设为 0 可改为首次使用时加载 |
+| `OMP_NUM_THREADS` | Docker 默认使用 2 个推理线程，适配双核实例 |
 | `PRODUCT_CUTOUT_MAX_EDGE` | 设置大图分割的输入最长边，默认 1024 像素，设为 0 可关闭缩放 |
 
 装饰生成不可用或失败时，对应槽位保持为空，不使用程序化兜底素材。使用外部模型时，相关图片或文案可能随请求发送给配置的服务。请使用有权处理的素材，并妥善保管密钥。
+
+### 商品抠图与排查
+
+Docker 镜像内置 ISNet 和 U2Net。主模型加载失败时，服务会复用成功加载的备用模型，重启后重新尝试主模型。纯色背景分块处理，保留原始尺寸的编辑图。同一进程的商品模型推理依次执行，以控制峰值内存。
+
+自动抠图最多等待 90 秒。结果读取失败时先自动重试一次下载，仍失败则保留本地原图，可点击「重新抠图」。手动重试会重新上传，浏览器超时不会中止服务器上已经开始的推理。排查时可查看 `/api/cutout` 的 `Server-Timing` 响应头、容器日志中的 `cutout job=`、`stages_ms` 和结果图片的 HTTP 状态。日志中的耗时从进入处理函数算起，不含客户端上传和排队时间。
 
 ## 项目架构
 

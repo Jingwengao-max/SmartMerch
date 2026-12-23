@@ -9,6 +9,7 @@ import os
 import re
 import threading
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from decoration_catalog import (
 from decoration_service import fill_required_decoration_slots
 from decoration_prompt import compose_decoration_prompts
 from layout_engine import extract_product_features
+from main import preload_product_model
 from services.product_image import prepare_product
 from poster_design_adapter import normalize_template
 from poster_design_source import (
@@ -122,7 +124,14 @@ _poster_renderer = PosterRenderer(
     poster_design_dir=POSTER_DESIGN_STATIC_DIR,
 )
 
-app = FastAPI(title="AI商品海报工作室", version="1.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if os.getenv("PRODUCT_CUTOUT_PRELOAD") == "1":
+        threading.Thread(target=preload_product_model, name="cutout-preload", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="AI商品海报工作室", version="1.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
