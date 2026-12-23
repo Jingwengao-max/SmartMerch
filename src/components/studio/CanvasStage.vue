@@ -170,7 +170,7 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
             <span class="flex items-center gap-3">
               <span class="text-sage">✓ 已去除背景</span>
               <button
-                v-if="state.jobId"
+                v-if="state.uploadJobId"
                 type="button"
                 class="btn-rect px-3 py-1 text-xs"
                 @click="painterOpen = true"
@@ -229,7 +229,7 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
 
     <CutoutPainter
       :open="painterOpen"
-      :job-id="state.jobId"
+      :job-id="state.uploadJobId"
       :original-url="state.originalImage"
       :cutout-url="state.editorCutoutUrl || state.cutoutUrl"
       :busy="state.refiningCutout"

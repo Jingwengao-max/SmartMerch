@@ -214,7 +214,11 @@ export interface PosterTemplateSummary {
 
 async function parseResponse<T>(response: Response): Promise<T> {
   const payload = await response.json().catch(() => null)
-  if (!response.ok) throw new Error(payload?.detail || `请求失败（HTTP ${response.status}）`)
+  if (!response.ok) {
+    throw Object.assign(new Error(payload?.detail || `请求失败（HTTP ${response.status}）`), {
+      status: response.status,
+    })
+  }
   return payload as T
 }
 

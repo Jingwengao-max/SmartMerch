@@ -23,7 +23,7 @@ const server = await createServer({
     enforce: 'pre',
     load(id) {
       if (id.endsWith('/services/posterApi.ts')) {
-        return ['assetUrl', 'cutoutProduct', 'generateCopy', 'fetchGenerationJob',
+        return ['assetUrl', 'cutoutProduct', 'refineCutout', 'generateTemplateCopy', 'refineTemplateCopy', 'generateCopy', 'fetchGenerationJob',
           'startPosterTemplateGeneration', 'translateProductName', 'refineCopy']
           .map(name => 'export const ' + name + ' = (...args) => globalThis.studioApi.' + name + '(...args)')
           .join('\n')
@@ -74,7 +74,7 @@ test('switching away and back invalidates old copy, refinement and translation',
   const gate = Promise.withResolvers()
   api.generateCopy = api.refineCopy = api.translateProductName = () => gate.promise
   studio.selectStyle('editorial')
-  state.jobId = 'B'
+  state.uploadJobId = 'B'
   state.copy = { subtitle: 'name' }
   state.copywriting = [{ title: 'original' }]
   const pending = [studio.generateCopySuggestions(), studio.translateName(),
@@ -88,7 +88,7 @@ test('switching away and back invalidates old copy, refinement and translation',
   assert.equal(state.aiWarning, '')
 })
 
-test('polling stops at the deadline and clears the stored job', async t => {
+test('polling pauses at the deadline and keeps the job until a terminal response', async t => {
   const now = Date.now()
   t.mock.method(Date, 'now', () => now)
   api.startPosterTemplateGeneration = async () => ({ jobId: 'slow' })
@@ -101,5 +101,106 @@ test('polling stops at the deadline and clears the stored job', async t => {
   await studio.startGenerate()
   assert.match(state.error, /超时/)
   assert.equal(state.generating, false)
+  assert.deepEqual([...storage.values()], ['slow'])
+  api.fetchGenerationJob = async () => ({ status: 'failed', events: [], error: 'failed' })
+  await studio.resumePendingGeneration()
+  assert.equal(storage.size, 0)
+  assert.equal(state.error, 'failed')
+})
+
+function prepareGeneration() {
+  Object.assign(state, { sourceFile: file('A'), dynamicTemplate: { templateId: 'x' },
+    style: 'dynamic:x', copy: { title: 'example' }, uploadJobId: 'upload' })
+  api.startPosterTemplateGeneration = async () => ({ jobId: 'poster' })
+}
+
+const completed = {
+  status: 'completed', events: [],
+  result: { jobId: 'poster', document: { title: 'done' }, previewUrl: 'poster.png' },
+}
+
+test('cutout and copy operations still reference the original upload after generation', async () => {
+  prepareGeneration()
+  api.fetchGenerationJob = async () => completed
+  await studio.startGenerate()
+  const ids = []
+  api.refineCutout = async input => {
+    ids.push(input.jobId)
+    return { cutoutUrl: 'refined' }
+  }
+  globalThis.fetch = async () => ({ ok: true, blob: async () => new Blob(['refined']) })
+  api.generateTemplateCopy = api.refineTemplateCopy = async input => {
+    ids.push(input.jobId)
+    return { copywriting: [{ title: 'new' }], warning: '' }
+  }
+  await studio.applyManualCutout(new Blob(), new Blob())
+  await studio.generateCopySuggestions()
+  await studio.refineCopywriting(0, { title: 'shorter' })
+  assert.deepEqual(ids, ['upload', 'upload', 'upload'])
+  assert.equal(state.jobId, 'poster')
+})
+
+test('network and 503 errors retry only the status GET', async t => {
+  prepareGeneration()
+  const start = t.mock.method(api, 'startPosterTemplateGeneration')
+  const delays = []
+  t.mock.method(window, 'setTimeout', (resolve, delay) => { delays.push(delay); resolve() })
+  let calls = 0
+  api.fetchGenerationJob = async id => {
+    assert.equal(id, 'poster')
+    if (++calls === 1) throw new TypeError('offline')
+    if (calls === 2) throw Object.assign(new Error('busy'), { status: 503 })
+    return completed
+  }
+  await studio.startGenerate()
+  assert.equal(start.mock.callCount(), 1)
+  assert.deepEqual(delays, [1000, 2000])
+  assert.equal(state.error, '')
+  assert.equal(state.generated, true)
+  assert.equal(storage.size, 0)
+})
+
+test('prolonged outage retains the job and resumes without a second POST', async t => {
+  prepareGeneration()
+  const start = t.mock.method(api, 'startPosterTemplateGeneration')
+  t.mock.method(window, 'setTimeout', resolve => resolve())
+  api.fetchGenerationJob = async () => { throw new TypeError('offline') }
+  await studio.startGenerate()
+  assert.deepEqual([...storage.values()], ['poster'])
+  assert.equal(state.generating, false)
+  api.fetchGenerationJob = async () => completed
+  await studio.resumePendingGeneration()
+  assert.equal(start.mock.callCount(), 1)
+  assert.equal(storage.size, 0)
+  assert.equal(state.generated, true)
+})
+
+test('returning during generation reuses the poller and keeps results completed away', async () => {
+  prepareGeneration()
+  const gate = Promise.withResolvers()
+  let polls = 0
+  api.fetchGenerationJob = async () => { polls++; return gate.promise }
+  const running = studio.startGenerate()
+  await Promise.resolve()
+  assert.equal(await studio.resumePendingGeneration(), true)
+  studio.preserveStudio()
+  gate.resolve(completed)
+  await running
+  assert.equal(studio.consumeStudioResume(), true)
+  assert.equal(studio.consumeStudioResume(), false)
+  assert.equal(polls, 1)
+  assert.equal(state.editorDocument.title, 'done')
+})
+
+test('missing job is terminal and does not trigger retries', async () => {
+  prepareGeneration()
+  let calls = 0
+  api.fetchGenerationJob = async () => {
+    calls++
+    throw Object.assign(new Error('missing'), { status: 404 })
+  }
+  await studio.startGenerate()
+  assert.equal(calls, 1)
+  assert.equal(state.error, 'missing')
   assert.equal(storage.size, 0)
 })

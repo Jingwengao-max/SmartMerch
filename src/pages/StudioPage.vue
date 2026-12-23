@@ -16,8 +16,9 @@ const {
   consumePendingOpenWork,
   loadSavedWork,
   selectDynamicTemplate,
-  suspendForTemplateEdit,
-  consumeTemplateEditResume,
+  preserveStudio,
+  consumeStudioResume,
+  pendingGeneration,
   resumePendingGeneration,
 } = useStudio()
 const works = useWorks()
@@ -28,8 +29,14 @@ function onPaste(e: ClipboardEvent) {
   if (file) setFile(file)
 }
 
+function onOnline() {
+  if (pendingGeneration.value && !state.generating) void resumePendingGeneration()
+}
+
 onMounted(async () => {
-  const resume = consumeTemplateEditResume()
+  window.addEventListener('paste', onPaste)
+  window.addEventListener('online', onOnline)
+  const resume = consumeStudioResume()
   const pending = consumePendingOpenWork()
   if (pending) {
     reset()
@@ -44,17 +51,20 @@ onMounted(async () => {
       }
     }
   }
-  window.addEventListener('paste', onPaste)
 })
-onBeforeUnmount(() => window.removeEventListener('paste', onPaste))
+onBeforeUnmount(() => {
+  window.removeEventListener('paste', onPaste)
+  window.removeEventListener('online', onOnline)
+})
 
 // 有未保存修改时，离开工作室前确认。去模板编辑页属于临时离开，返回时恢复。
 onBeforeRouteLeave((to) => {
   if (state.generated && state.editorDocument && works.isDirty.value) {
     if (!window.confirm('当前有未保存的修改，确定离开吗？')) return false
   }
+  if (state.generating && !window.confirm('正在生成海报，离开后可返回查看进度。确定离开吗？')) return false
   works.cancelPendingSave()
-  if (to.name === 'template-editor') suspendForTemplateEdit()
+  if (state.generating || to.name === 'template-editor') preserveStudio()
   return true
 })
 </script>

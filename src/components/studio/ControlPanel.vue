@@ -25,6 +25,8 @@ const {
   translateName,
   refineCopywriting,
   selectCandidate,
+  pendingGeneration,
+  resumePendingGeneration,
   startGenerate,
   reset,
   setFile,
@@ -273,7 +275,7 @@ async function removeTemplate(item: PosterTemplateSummary) {
           <button
             type="button"
             class="btn-rect whitespace-nowrap px-3 py-2 text-xs"
-            :disabled="state.analyzing || !state.jobId"
+            :disabled="state.analyzing || !state.uploadJobId"
             @click="generateCopySuggestions()"
           >{{ state.analyzing ? '推荐中…' : 'AI 推荐' }}</button>
         </div>
@@ -335,7 +337,10 @@ async function removeTemplate(item: PosterTemplateSummary) {
 
       <!-- 2 生成 -->
       <div v-else class="space-y-5">
-        <template v-if="!state.generating && !state.generated">
+        <p v-if="pendingGeneration && !state.generating" class="text-sm text-ink-soft">
+          生成任务已保留，继续查询不会重复生成。
+        </p>
+        <template v-else-if="!state.generating && !state.generated">
           <p class="text-sm leading-relaxed text-ink-soft">一切就绪，让 AI 开始为它创作。</p>
           <div class="space-y-1.5 border-t border-warm-300 pt-4 text-sm text-ink-soft">
             <p>商品：{{ previewTitle || '—' }}</p>
@@ -417,8 +422,12 @@ async function removeTemplate(item: PosterTemplateSummary) {
       </div>
 
       <div v-else>
+        <div v-if="pendingGeneration && !state.generating" class="flex gap-3">
+          <button type="button" class="btn-cta flex-1" @click="resumePendingGeneration">继续查询</button>
+          <button type="button" class="btn-rect" @click="reset">重新开始</button>
+        </div>
         <button
-          v-if="!state.generating && !state.generated"
+          v-else-if="!state.generating && !state.generated"
           type="button"
           class="btn-cta w-full"
           @click="startGenerate"

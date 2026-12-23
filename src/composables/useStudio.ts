@@ -81,7 +81,10 @@ export const styles: Style[] = [
 export const genSteps = ['识别商品主体', '寻找视觉方向', '生成场景', '完成排版']
 const PENDING_GENERATION_KEY = 'smartmerch.pendingGenerationJob'
 
+const pendingGeneration = ref(readPendingGeneration())
+
 function rememberPendingGeneration(jobId: string) {
+  pendingGeneration.value = jobId
   try {
     window.sessionStorage.setItem(PENDING_GENERATION_KEY, jobId)
   } catch {
@@ -98,6 +101,7 @@ function readPendingGeneration() {
 }
 
 function clearPendingGeneration() {
+  pendingGeneration.value = ''
   try {
     window.sessionStorage.removeItem(PENDING_GENERATION_KEY)
   } catch {
@@ -250,14 +254,14 @@ async function setFile(file: File) {
 }
 
 async function applyManualCutout(keepMask: Blob, eraseMask: Blob) {
-  if (!state.jobId || state.refiningCutout) return
+  if (!state.uploadJobId || state.refiningCutout) return
   const generation = state.editGeneration
   const isCurrent = () => state.editGeneration === generation
   state.refiningCutout = true
   state.error = ''
   try {
     const result = await refineCutout({
-      jobId: state.jobId,
+      jobId: state.uploadJobId,
       keepMask,
       eraseMask,
     })
@@ -427,19 +431,19 @@ function applyCopywriting(option: CopyVariant) {
 }
 
 async function generateCopySuggestions() {
-  if (!state.jobId || state.analyzing || !state.style) return
+  if (!state.uploadJobId || state.analyzing || !state.style) return
   const isCurrent = copyRequestGuard()
   state.analyzing = true
   state.error = ''
   try {
     const result = state.dynamicTemplate
       ? await generateTemplateCopy({
-          jobId: state.jobId,
+          jobId: state.uploadJobId,
           templateId: state.dynamicTemplate.templateId,
           context: { ...state.copy },
         })
       : await generateCopy({
-          jobId: state.jobId,
+          jobId: state.uploadJobId,
           style: state.style,
           context: { ...state.copy },
         })
@@ -476,20 +480,20 @@ async function refineCopywriting(index: number, feedback: CopyFeedback) {
   const hasFeedback = Object.values(feedback).some((value) => (
     Array.isArray(value) ? value.some((item) => item.trim()) : String(value ?? '').trim()
   ))
-  if (!current || !hasFeedback || state.refiningIndex >= 0 || !state.style) return
+  if (!state.uploadJobId || !current || !hasFeedback || state.refiningIndex >= 0 || !state.style) return
   const isCurrent = copyRequestGuard()
   state.refiningIndex = index
   state.error = ''
   try {
     const result = state.dynamicTemplate
       ? await refineTemplateCopy({
-          jobId: state.jobId,
+          jobId: state.uploadJobId,
           templateId: state.dynamicTemplate.templateId,
           current,
           feedback,
         })
       : await refineCopy({
-          jobId: state.jobId, style: state.style, current, feedback,
+          jobId: state.uploadJobId, style: state.style, current, feedback,
         })
     if (!isCurrent()) return
     const refined = result.copywriting[0]
@@ -534,15 +538,31 @@ function applyDynamicGenerationResult(result: {
 
 async function waitForDynamicGeneration(jobId: string, generation: number) {
   const deadline = Date.now() + 15 * 60_000
-  while (true) {
-    if (state.editGeneration !== generation) return
+  let failures = 0
+  while (state.editGeneration === generation) {
     const remaining = deadline - Date.now()
-    const signal = AbortSignal.timeout(Math.max(0, Math.min(30_000, remaining)))
-    const job = await fetchGenerationJob(jobId, signal).catch((error) => {
-      if (signal.aborted) throw new Error('等待生成超时，请重新生成。')
-      throw error
-    })
+    if (remaining <= 0) throw new Error('等待生成超时，可继续查询原任务。')
+    const signal = AbortSignal.timeout(Math.min(30_000, remaining))
+    let job
+    try {
+      job = await fetchGenerationJob(jobId, signal)
+    } catch (error) {
+      if (state.editGeneration !== generation) return
+      const status = (error as { status?: number })?.status
+      if (status && status >= 400 && status < 500 && ![408, 425, 429].includes(status)) {
+        clearPendingGeneration()
+        throw error
+      }
+      // Retry only the status request. The server may still be rendering the poster.
+      if (++failures > 5) throw new Error('暂时无法获取进度，已保留任务，请稍后继续查询。')
+      state.error = '连接中断，正在重试查询生成进度…'
+      const delay = Math.min(1000 * 2 ** (failures - 1), 10_000, deadline - Date.now())
+      await new Promise((resolve) => window.setTimeout(resolve, delay))
+      continue
+    }
     if (state.editGeneration !== generation) return
+    failures = 0
+    state.error = ''
     state.generationEvents = job.events
     state.jobId = jobId
     if (job.status === 'failed') {
@@ -550,7 +570,7 @@ async function waitForDynamicGeneration(jobId: string, generation: number) {
       throw new Error(job.error || '模板生成失败。')
     }
     if (job.status !== 'completed' || !job.result) {
-      if (Date.now() >= deadline) throw new Error('等待生成超时，请重新生成。')
+      if (Date.now() >= deadline) throw new Error('等待生成超时，可继续查询原任务。')
       await new Promise((resolve) => window.setTimeout(resolve, 650))
       continue
     }
@@ -561,6 +581,7 @@ async function waitForDynamicGeneration(jobId: string, generation: number) {
 }
 
 async function startGenerate() {
+  if (pendingGeneration.value) return resumePendingGeneration()
   if (state.generating || !state.sourceFile || !state.style || !hasCopy.value) return
   const generation = state.editGeneration
   const isCurrent = () => state.editGeneration === generation
@@ -606,7 +627,6 @@ async function startGenerate() {
     state.genStep = genSteps.length - 1
   } catch (error) {
     if (!isCurrent()) return
-    clearPendingGeneration()
     state.error = error instanceof Error ? error.message : '生成失败，请稍后重试。'
   } finally {
     window.clearInterval(progress)
@@ -615,8 +635,9 @@ async function startGenerate() {
 }
 
 async function resumePendingGeneration(): Promise<boolean> {
-  const jobId = readPendingGeneration()
-  if (!jobId || state.generating) return false
+  if (state.generating) return true
+  const jobId = pendingGeneration.value
+  if (!jobId) return false
   const generation = state.editGeneration
   state.generating = true
   state.generated = false
@@ -628,10 +649,9 @@ async function resumePendingGeneration(): Promise<boolean> {
     await waitForDynamicGeneration(jobId, generation)
     return true
   } catch (error) {
-    if (state.editGeneration !== generation) return false
-    clearPendingGeneration()
+    if (state.editGeneration !== generation) return true
     state.error = error instanceof Error ? error.message : '恢复生成任务失败。'
-    if (!state.sourceFile) step.value = 0
+    if (!state.sourceFile && !pendingGeneration.value) step.value = 0
     // Keep the recovery error visible instead of resetting it on mount.
     return true
   } finally {
@@ -664,15 +684,15 @@ function reset() {
 
 // ── 打开已保存作品 ─────────────────────────────────────────
 let pendingOpenWork: WorkDetail | null = null
-let resumeAfterTemplateEdit = false
+let resumeStudio = false
 
-function suspendForTemplateEdit() {
-  resumeAfterTemplateEdit = true
+function preserveStudio() {
+  resumeStudio = true
 }
 
-function consumeTemplateEditResume() {
-  const shouldResume = resumeAfterTemplateEdit
-  resumeAfterTemplateEdit = false
+function consumeStudioResume() {
+  const shouldResume = resumeStudio
+  resumeStudio = false
   return shouldResume
 }
 
@@ -743,8 +763,8 @@ export function useStudio() {
     setFile, next, back, goTo, applyCopywriting, generateCopySuggestions, translateName,
     applyManualCutout,
     refineCopywriting, selectCandidate, textValue, setText, listValue, setList,
-    updateEditorDocument, startGenerate, resumePendingGeneration, reset,
+    updateEditorDocument, pendingGeneration, startGenerate, resumePendingGeneration, reset,
     loadSavedWork, setPendingOpenWork, consumePendingOpenWork,
-    suspendForTemplateEdit, consumeTemplateEditResume,
+    preserveStudio, consumeStudioResume,
   }
 }
