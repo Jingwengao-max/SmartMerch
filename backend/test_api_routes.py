@@ -17,6 +17,26 @@ from services.rendering import PosterRenderer
 
 
 class ApiRouteContractTests(unittest.TestCase):
+    def test_home_prefers_vue_entry_over_legacy_page(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            dist, web = root / "dist", root / "web"
+            dist.mkdir()
+            web.mkdir()
+            (dist / "index.html").write_text("Vue")
+            (web / "index.html").write_text("Legacy")
+            with patch.object(api_module, "FRONTEND_DIR", dist), patch.object(api_module, "WEB_DIR", web):
+                self.assertEqual(api_module.index().path, dist / "index.html")
+                self.assertEqual(api_module.frontend("studio").path, dist / "index.html")
+
+    def test_home_without_build_preserves_legacy_and_api_fallbacks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(api_module, "FRONTEND_DIR", root / "dist"), patch.object(api_module, "WEB_DIR", root):
+                self.assertEqual(api_module.index()["health"], "/api/health")
+                (root / "index.html").write_text("Legacy")
+                self.assertEqual(api_module.index().path, root / "index.html")
+
     @staticmethod
     def request(cookie: str = "") -> Request:
         return Request({"type": "http", "headers": [(b"cookie", cookie.encode())]})

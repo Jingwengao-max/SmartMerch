@@ -430,9 +430,11 @@ def _render(document: dict[str, Any], *, works_root: Path | None = None) -> Imag
 
 @app.get("/")
 def index():
-    index_file = WEB_DIR / "index.html"
-    if index_file.is_file():
-        return FileResponse(index_file)
+    # Serve the Vue entry point first so the router can render HomePage at /.
+    for directory in (FRONTEND_DIR, WEB_DIR):
+        index_file = directory / "index.html"
+        if index_file.is_file():
+            return FileResponse(index_file)
     return {
         "name": "SmartMerch Poster API",
         "status": "ok",
