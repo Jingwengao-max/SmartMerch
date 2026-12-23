@@ -182,7 +182,7 @@ const previewTitle = computed(() => {
 })
 const selectedCandidate = computed<PosterCandidate | null>(() => state.candidates[state.selectedCandidateIndex] ?? null)
 const canNext = computed(() => {
-  if (step.value === 0) return !!state.sourceFile && state.bgRemoved && !state.removing
+  if (step.value === 0) return !!(state.sourceFile || state.cutoutUrl) && state.bgRemoved && !state.removing
   if (step.value === 1) return !!selectedStyle.value
   if (step.value === 2) return hasCopy.value
   return false
@@ -190,6 +190,9 @@ const canNext = computed(() => {
 
 async function setFile(file: File) {
   if (!file?.type.startsWith('image/')) return
+  if ((state.image || state.generated || state.generating || pendingGeneration.value) &&
+      !window.confirm('更换商品会清除当前海报和未保存的编辑，确定继续吗？')) return
+  step.value = 0
   clearPendingGeneration()
   if (state.image?.startsWith('blob:')) URL.revokeObjectURL(state.image)
   if (state.originalImage.startsWith('blob:')) URL.revokeObjectURL(state.originalImage)
@@ -198,6 +201,7 @@ async function setFile(file: File) {
   const generation = ++state.editGeneration
   const isCurrent = () => state.editGeneration === generation
   Object.assign(state, {
+    editorDocument: null,
     sourceFile: file,
     image: URL.createObjectURL(file),
     originalImage: URL.createObjectURL(file),
@@ -338,8 +342,8 @@ function copyRequestGuard() {
 
 function selectStyle(key: string) {
   const target = styles.find((item) => item.key === key)
-  if (!target?.available) return
-  if (state.style && state.style !== key) {
+  if (!target?.available || state.style === key) return
+  if (state.style) {
     state.copyByStyle[state.style] = { ...state.copy }
   }
   state.style = key
@@ -350,7 +354,7 @@ function selectStyle(key: string) {
 }
 
 async function selectDynamicTemplate(templateId: string) {
-  if (!templateId || state.loadingTemplateDetail) return
+  if (!templateId || state.loadingTemplateDetail || state.dynamicTemplate?.templateId === templateId) return
   const isCurrent = copyRequestGuard()
   state.loadingTemplateDetail = true
   state.error = ''
@@ -377,13 +381,14 @@ async function selectDynamicTemplate(templateId: string) {
           generated: false,
         } as StyleField
       })
+    const cached = state.copyByStyle[state.style]
     state.copy = Object.fromEntries(state.fields.map((field) => {
-      return [
-        field.key,
-        field.kind === 'list'
-          ? Array.from({ length: field.maxItems }, () => '')
-          : '',
-      ]
+      const value = cached?.[field.key]
+      if (field.kind === 'list') {
+        return [field.key, Array.from({ length: field.maxItems }, (_, index) =>
+          Array.isArray(value) ? value[index] ?? '' : '')]
+      }
+      return [field.key, typeof value === 'string' ? value : '']
     })) as CopyVariant
     state.copyByStyle[state.style] = { ...state.copy }
     state.copywriting = []
@@ -514,6 +519,7 @@ function selectCandidate(index: number) {
   }
 }
 function updateEditorDocument(document: PosterDocument) {
+  if (JSON.stringify(state.editorDocument) === JSON.stringify(document)) return
   state.editorDocument = document
   state.docVersion++
 }
@@ -580,12 +586,34 @@ async function waitForDynamicGeneration(jobId: string, generation: number) {
   }
 }
 
+// Files and blob URLs cannot survive a reload. Reuse the session-protected cutout.
+const canRegenerate = computed(() => Boolean(
+  (state.cutoutFile || state.sourceFile || state.cutoutUrl) && state.style && hasCopy.value
+))
+
+async function fetchRestoredCutout(): Promise<File> {
+  const url = new URL(state.cutoutUrl, window.location.href)
+  const assetOrigin = new URL(assetUrl('/generated/'), window.location.href)
+  if (url.origin !== assetOrigin.origin || !url.pathname.startsWith(assetOrigin.pathname)) {
+    throw new Error('商品图片地址无效，请重新上传。')
+  }
+  const response = await fetch(url, { credentials: 'include', cache: 'no-store' })
+  if (!response.ok) throw new Error('商品图片已失效，请重新上传。')
+  const blob = await response.blob()
+  if (blob.type !== 'image/png') throw new Error('无法读取商品抠图，请重新上传。')
+  return new File([blob], 'restored-cutout.png', { type: 'image/png' })
+}
+
 async function startGenerate() {
   if (pendingGeneration.value) return resumePendingGeneration()
-  if (state.generating || !state.sourceFile || !state.style || !hasCopy.value) return
+  if (state.generating) return
+  if (!canRegenerate.value || !state.style) {
+    state.error = '缺少商品图或文案，请返回上传步骤并补充信息。'
+    return
+  }
   const generation = state.editGeneration
   const isCurrent = () => state.editGeneration === generation
-  const generationImage = state.cutoutFile ?? state.sourceFile
+  const previousResult = state.generated
   state.generating = true
   state.generated = false
   state.genStep = 0
@@ -594,6 +622,8 @@ async function startGenerate() {
     if (isCurrent() && state.genStep < genSteps.length - 1) state.genStep++
   }, 900)
   try {
+    const generationImage = state.cutoutFile ?? state.sourceFile ?? await fetchRestoredCutout()
+    if (!isCurrent()) return
     if (state.dynamicTemplate) {
       window.clearInterval(progress)
       state.generationEvents = []
@@ -627,6 +657,7 @@ async function startGenerate() {
     state.genStep = genSteps.length - 1
   } catch (error) {
     if (!isCurrent()) return
+    if (!pendingGeneration.value) state.generated = previousResult
     state.error = error instanceof Error ? error.message : '生成失败，请稍后重试。'
   } finally {
     window.clearInterval(progress)
@@ -651,7 +682,8 @@ async function resumePendingGeneration(): Promise<boolean> {
   } catch (error) {
     if (state.editGeneration !== generation) return true
     state.error = error instanceof Error ? error.message : '恢复生成任务失败。'
-    if (!state.sourceFile && !pendingGeneration.value) step.value = 0
+    if (!pendingGeneration.value && state.editorDocument) state.generated = true
+    else if (!state.sourceFile && !state.cutoutUrl && !pendingGeneration.value) step.value = 0
     // Keep the recovery error visible instead of resetting it on mount.
     return true
   } finally {
@@ -754,12 +786,12 @@ async function loadSavedWork(detail: WorkDetail) {
 
 export function useStudio() {
   return {
-    steps, genSteps, state, step, selectedCandidate, canNext, previewTitle, hasCopy,
+    steps, genSteps, state, step, selectedCandidate, canRegenerate, canNext, previewTitle, hasCopy,
     styles, selectedStyle, selectStyle,
     dynamicTemplates: computed(() => state.dynamicTemplates),
     loadingTemplates: computed(() => state.loadingTemplates),
     loadingTemplateDetail: computed(() => state.loadingTemplateDetail),
-    isDynamicTemplate, selectDynamicTemplate, loadDynamicTemplates,
+    isDynamicTemplate, selectDynamicTemplate, loadDynamicTemplates, loadStyleSpecs,
     setFile, next, back, goTo, applyCopywriting, generateCopySuggestions, translateName,
     applyManualCutout,
     refineCopywriting, selectCandidate, textValue, setText, listValue, setList,

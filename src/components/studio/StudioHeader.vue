@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { useStudio } from '@/composables/useStudio'
+import { useStudioDraft } from '@/composables/useStudioDraft'
+const { saveStatus } = useStudioDraft()
 const { step } = useStudio()
 </script>
 
@@ -9,7 +11,7 @@ const { step } = useStudio()
 
     <div class="text-center">
       <p class="font-display text-lg leading-tight">SMARTMERCH STUDIO</p>
-      <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-faint">已自动保存</p>
+      <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-faint">{{ saveStatus }}</p>
     </div>
 
     <div class="flex items-center gap-4">

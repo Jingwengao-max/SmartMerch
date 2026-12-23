@@ -18,6 +18,7 @@ const {
   selectDynamicTemplate,
   genSteps,
   canNext,
+  canRegenerate,
   next,
   back,
   applyCopywriting,
@@ -59,6 +60,12 @@ function onPick(e: Event) {
   if (f) setFile(f)
   target.value = ''
 }
+function restartStudio() {
+  if ((pendingGeneration.value || (state.editorDocument && isDirty.value)) &&
+      !window.confirm('重新开始会清除当前草稿和任务记录，确定继续吗？')) return
+  reset()
+}
+
 function chooseCandidate(index: number) {
   if (index === state.selectedCandidateIndex || worksState.saving) return
   const hasUnsavedEdits = isDirty.value && state.docVersion !== state.candidateDocVersion
@@ -393,6 +400,9 @@ async function removeTemplate(item: PosterTemplateSummary) {
             <span class="font-mono">✓</span>
             <span>生成完成，共 {{ state.candidates.length }} 个方案</span>
           </div>
+          <p v-if="!state.editingWorkId && !canRegenerate" class="text-sm text-ink-soft">
+            当前海报可继续编辑。重新生成需要重新上传商品并填写文案。
+          </p>
           <div class="grid grid-cols-3 gap-2">
             <button
               v-for="(candidate, index) in state.candidates"
@@ -424,7 +434,7 @@ async function removeTemplate(item: PosterTemplateSummary) {
       <div v-else>
         <div v-if="pendingGeneration && !state.generating" class="flex gap-3">
           <button type="button" class="btn-cta flex-1" @click="resumePendingGeneration">继续查询</button>
-          <button type="button" class="btn-rect" @click="reset">重新开始</button>
+          <button type="button" class="btn-rect" @click="restartStudio">重新开始</button>
         </div>
         <button
           v-else-if="!state.generating && !state.generated"
@@ -435,8 +445,8 @@ async function removeTemplate(item: PosterTemplateSummary) {
           开始生成
         </button>
         <div v-else-if="state.generated" class="flex gap-3">
-          <button v-if="!state.editingWorkId" type="button" class="btn-rect min-w-0 flex-1 whitespace-nowrap px-4" @click="startGenerate">重新生成</button>
-          <button type="button" class="btn-cta min-w-0 flex-1 whitespace-nowrap px-4 text-[1.15rem]" @click="reset">重新开始</button>
+          <button v-if="!state.editingWorkId && canRegenerate" type="button" class="btn-rect min-w-0 flex-1 whitespace-nowrap px-4" @click="startGenerate">重新生成</button>
+          <button type="button" class="btn-cta min-w-0 flex-1 whitespace-nowrap px-4 text-[1.15rem]" @click="restartStudio">重新开始</button>
         </div>
         <div v-else class="text-center text-sm text-ink-faint">创作中…</div>
       </div>

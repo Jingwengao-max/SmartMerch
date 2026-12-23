@@ -6,7 +6,8 @@ import { createServer } from 'vite'
 const api = {}
 const storage = new Map()
 globalThis.window = {
-  setInterval, clearInterval, setTimeout,
+  setInterval, clearInterval, setTimeout, confirm: () => true,
+  location: { href: 'https://studio.example/studio', origin: 'https://studio.example' },
   sessionStorage: {
     setItem: (key, value) => storage.set(key, value),
     getItem: key => storage.get(key),
@@ -23,7 +24,7 @@ const server = await createServer({
     enforce: 'pre',
     load(id) {
       if (id.endsWith('/services/posterApi.ts')) {
-        return ['assetUrl', 'cutoutProduct', 'refineCutout', 'generateTemplateCopy', 'refineTemplateCopy', 'generateCopy', 'fetchGenerationJob',
+        return ['fetchStyleSpecs', 'listPosterTemplates', 'fetchPosterTemplate', 'assetUrl', 'cutoutProduct', 'refineCutout', 'generateTemplateCopy', 'refineTemplateCopy', 'generateCopy', 'fetchGenerationJob',
           'startPosterTemplateGeneration', 'translateProductName', 'refineCopy']
           .map(name => 'export const ' + name + ' = (...args) => globalThis.studioApi.' + name + '(...args)')
           .join('\n')
@@ -36,6 +37,8 @@ const { useStudio } = await server.ssrLoadModule('/src/composables/useStudio.ts'
 const studio = useStudio()
 const { state } = studio
 const file = name => new File([name], name, { type: 'image/png' })
+api.fetchStyleSpecs = async () => ({})
+api.listPosterTemplates = async () => []
 api.assetUrl = name => name
 api.cutoutProduct = async image => ({ jobId: image.name, cutoutUrl: image.name })
 
@@ -202,5 +205,136 @@ test('missing job is terminal and does not trigger retries', async () => {
   await studio.startGenerate()
   assert.equal(calls, 1)
   assert.equal(state.error, 'missing')
+  assert.equal(storage.size, 0)
+})
+
+test('repeat selection and switching templates preserve text and list drafts', async () => {
+  studio.reset()
+  studio.selectStyle('editorial')
+  studio.setText('title', 'original')
+  studio.selectStyle('editorial')
+  assert.equal(state.copy.title, 'original')
+  api.fetchPosterTemplate = async templateId => ({
+    templateId, style: {}, fields: [{ key: 'title', type: 'text' }, { key: 'features', type: 'list', maxItems: 2 }],
+  })
+  await studio.selectDynamicTemplate('one')
+  studio.setText('title', 'custom')
+  studio.setList('features', 1, 'second')
+  await studio.selectDynamicTemplate('one')
+  assert.equal(state.copy.title, 'custom')
+  await studio.selectDynamicTemplate('two')
+  assert.equal(state.copy.title, '')
+  studio.selectStyle('editorial')
+  assert.equal(state.copy.title, 'original')
+  await studio.selectDynamicTemplate('one')
+  assert.deepEqual(state.copy, { title: 'custom', features: ['', 'second'] })
+})
+
+test('cancelling replacement preserves the current work and document', async t => {
+  t.mock.method(window, 'confirm', () => false)
+  Object.assign(state, { generated: true, editingWorkId: 'existing', editorDocument: { title: 'unsaved' } })
+  await studio.setFile(file('replacement'))
+  assert.equal(state.editingWorkId, 'existing')
+  assert.equal(state.editorDocument.title, 'unsaved')
+  assert.equal(state.generated, true)
+})
+
+test('identical documents do not advance the edit version', () => {
+  const version = state.docVersion
+  studio.updateEditorDocument({ title: 'unsaved' })
+  assert.equal(state.docVersion, version)
+  studio.updateEditorDocument({ title: 'edited' })
+  assert.equal(state.docVersion, version + 1)
+})
+
+test('draft restores copy and document, then regenerates from the existing cutout', async () => {
+  const { useAuth } = await server.ssrLoadModule('/src/composables/useAuth.ts')
+  const { useStudioDraft } = await server.ssrLoadModule('/src/composables/useStudioDraft.ts')
+  const { useWorks } = await server.ssrLoadModule('/src/composables/useWorks.ts')
+  const auth = useAuth()
+  auth.state.status = 'guest'
+  const drafts = useStudioDraft()
+  studio.reset()
+  await Promise.resolve()
+  drafts.initializeDraft(false)
+  prepareGeneration()
+  Object.assign(state, { generated: true, cutoutUrl: '/generated/upload/product_cutout.png',
+    editorDocument: { canvas: { width: 80, height: 100 }, elements: [], title: 'my work' } })
+  studio.step.value = 3
+  await Promise.resolve()
+  drafts.persist()
+  assert.match(drafts.saveStatus.value, /草稿/)
+  Object.assign(state, { editorDocument: null, sourceFile: null, style: null, copy: {}, cutoutUrl: '' })
+  assert.equal(drafts.initializeDraft(true), true)
+  assert.equal(state.editorDocument.title, 'my work')
+  assert.equal(state.copy.title, 'example')
+  assert.equal(state.style, 'dynamic:x')
+  assert.equal(state.sourceFile, null)
+  assert.equal(studio.canRegenerate.value, true)
+  const calls = []
+  globalThis.fetch = async url => {
+    calls.push(String(url))
+    return new Response(new Blob(['cutout'], { type: 'image/png' }))
+  }
+  api.startPosterTemplateGeneration = async input => {
+    calls.push([input.uploadJobId, input.content.title, await input.image.text()])
+    return { jobId: 'poster' }
+  }
+  api.fetchGenerationJob = async () => completed
+  await studio.startGenerate()
+  assert.deepEqual(calls, ['https://studio.example/generated/upload/product_cutout.png',
+    ['upload', 'example', 'cutout']])
+  const works = useWorks()
+  works.state.savedVersion = state.docVersion
+  await Promise.resolve()
+  assert.equal(storage.size, 0)
+  assert.equal(drafts.saveStatus.value, '已保存到我的作品')
+})
+
+test('missing or expired regeneration inputs never discard the current poster', async () => {
+  state.sourceFile = null
+  state.cutoutFile = null
+  state.cutoutUrl = ''
+  assert.equal(studio.canRegenerate.value, false)
+  await studio.startGenerate()
+  assert.match(state.error, /商品图/)
+  state.cutoutUrl = '/generated/upload/missing.png'
+  globalThis.fetch = async () => new Response(null, { status: 404 })
+  await studio.startGenerate()
+  assert.match(state.error, /重新上传/)
+  assert.equal(state.generated, true)
+  assert.equal(state.editorDocument.title, 'done')
+})
+
+test('blocked browser storage never claims a successful draft save', async t => {
+  const { useStudioDraft } = await server.ssrLoadModule('/src/composables/useStudioDraft.ts')
+  t.mock.method(window.sessionStorage, 'setItem', () => { throw new Error('quota') })
+  studio.updateEditorDocument({ title: 'latest' })
+  await Promise.resolve()
+  const drafts = useStudioDraft()
+  drafts.persist()
+  assert.match(drafts.saveStatus.value, /失败/)
+  assert.equal(drafts.needsDraft.value, true)
+})
+
+test('recovery of a running job keeps the template and upload for the next generation', async () => {
+  const { useStudioDraft } = await server.ssrLoadModule('/src/composables/useStudioDraft.ts')
+  const drafts = useStudioDraft()
+  studio.reset()
+  await Promise.resolve()
+  prepareGeneration()
+  state.cutoutUrl = '/generated/upload/product_cutout.png'
+  studio.pendingGeneration.value = 'pending'
+  drafts.persist()
+  Object.assign(state, { dynamicTemplate: null, uploadJobId: '', style: null, copy: {}, sourceFile: null })
+  assert.equal(drafts.initializeDraft(true), true)
+  api.fetchGenerationJob = async () => completed
+  await studio.resumePendingGeneration()
+  assert.equal(state.generated, true)
+  assert.equal(state.dynamicTemplate.templateId, 'x')
+  assert.equal(state.uploadJobId, 'upload')
+  assert.equal(studio.canRegenerate.value, true)
+  studio.reset()
+  await Promise.resolve()
   assert.equal(storage.size, 0)
 })

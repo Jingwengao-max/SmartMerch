@@ -767,14 +767,20 @@ function addElement(type: 'text' | 'shape') {
   publish()
 }
 
-async function addImageElement(event: Event) {
+function addImageElement(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file) return
+  if (file) void insertImage(file)
+}
+
+let disposed = false
+async function insertImage(file: File) {
+  const target = working.value
   error.value = ''
   try {
     const asset = await uploadEditorAsset(file)
+    if (disposed || working.value !== target) return
     const maxWidth = working.value.canvas.width * 0.32
     const maxHeight = working.value.canvas.height * 0.32
     const fit = Math.min(
@@ -915,6 +921,40 @@ function finishLayerDrag() {
   dragOverLayerId.value = null
 }
 
+function acceptsClipboard(event: ClipboardEvent) {
+  return !event.defaultPrevented && !(event.target instanceof HTMLElement &&
+    event.target.closest('input, textarea, select, [contenteditable], [role="dialog"]'))
+}
+
+const layerMime = 'application/x-smartmerch-layer'
+function onCopy(event: ClipboardEvent) {
+  if (!selected.value || !event.clipboardData || !acceptsClipboard(event) ||
+      window.getSelection()?.toString()) return
+  copyLayer(selected.value)
+  event.clipboardData.setData(layerMime, 'layer')
+  event.clipboardData.setData('text/plain', layerLabel(selected.value))
+  event.preventDefault()
+}
+
+function onPaste(event: ClipboardEvent) {
+  const data = event.clipboardData
+  if (!data || !acceptsClipboard(event)) return
+  const file = Array.from(data.items).find(item => item.type.startsWith('image/'))?.getAsFile()
+  if (file) {
+    event.preventDefault()
+    void insertImage(file)
+    return
+  }
+  if (!data.getData(layerMime)) return
+  const pasted = pasteLayer<PosterElement>('element')
+  if (!pasted) return
+  event.preventDefault()
+  checkpoint()
+  working.value.elements.push(pasted)
+  selectedId.value = pasted.id
+  publish()
+}
+
 function onKeydown(event: KeyboardEvent) {
   const target = event.target
   if (target instanceof HTMLElement && target.matches('input, textarea, select, [contenteditable="true"]')) return
@@ -925,22 +965,6 @@ function onKeydown(event: KeyboardEvent) {
   }
   if (!(event.ctrlKey || event.metaKey)) return
   const key = event.key.toLowerCase()
-  if (key === 'c') {
-    if (!selected.value) return
-    event.preventDefault()
-    copyLayer(selected.value)
-    return
-  }
-  if (key === 'v') {
-    const pasted = pasteLayer<PosterElement>('element')
-    if (!pasted) return
-    event.preventDefault()
-    checkpoint()
-    working.value.elements.push(pasted)
-    selectedId.value = pasted.id
-    publish()
-    return
-  }
   if (key === 'z') {
     event.preventDefault()
     if (event.shiftKey) redo()
@@ -986,12 +1010,17 @@ async function download() {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('copy', onCopy)
+  window.addEventListener('paste', onPaste)
   void document.fonts?.ready.then(() => {
-    normalizeTextElements(working.value.elements)
-    publish()
+    // Measuring fonts is not a user edit. Publish only on a real change.
+    if (!disposed) normalizeTextElements(working.value.elements)
   })
 })
 onBeforeUnmount(() => {
+  disposed = true
+  window.removeEventListener('copy', onCopy)
+  window.removeEventListener('paste', onPaste)
   window.removeEventListener('keydown', onKeydown)
   if (textureTimer !== null) window.clearTimeout(textureTimer)
   if (backgroundColorTimer !== null) window.clearTimeout(backgroundColorTimer)

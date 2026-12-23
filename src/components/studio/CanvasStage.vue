@@ -170,12 +170,13 @@ async function applyPainter(payload: { keepMask: Blob; eraseMask: Blob }) {
             <span class="flex items-center gap-3">
               <span class="text-sage">✓ 已去除背景</span>
               <button
-                v-if="state.uploadJobId"
+                v-if="state.uploadJobId && state.originalImage"
                 type="button"
                 class="btn-rect px-3 py-1 text-xs"
                 @click="painterOpen = true"
               >{{ state.cutoutManuallyRefined ? '继续局部涂抹' : '局部涂抹：擦除 / 补回' }}</button>
             </span>
+            <span v-if="!state.originalImage" class="text-ink-faint">局部涂抹需重新上传原图</span>
             <span class="text-ink-faint">{{ state.imageName }}</span>
           </figcaption>
         </figure>
