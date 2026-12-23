@@ -35,7 +35,7 @@ DECORATION_NO_TEXT_GUARD = (
     "严禁把素材画成海报、说明书、植物图鉴、商品详情页、信息图或带标注的展示板。"
 )
 _REMBG_SESSION = None
-_REMBG_MODEL = ""
+_REMBG_REQUESTED = ""
 _REMBG_INIT_LOCK = threading.Lock()
 
 
@@ -196,7 +196,6 @@ def _utc_now() -> str:
 
 
 def _remove_background_with_model(image: Image.Image) -> Image.Image:
-    global _REMBG_MODEL, _REMBG_SESSION
     from rembg import new_session, remove
 
     session = _get_rembg_session(new_session)
@@ -239,25 +238,23 @@ def _remove_background_with_model(image: Image.Image) -> Image.Image:
 
 
 def _get_rembg_session(new_session):
-    global _REMBG_MODEL, _REMBG_SESSION
-    requested = os.getenv(
-        "DECORATION_REMBG_MODEL",
-        "birefnet-general-lite",
-    ).strip() or "birefnet-general-lite"
+    global _REMBG_REQUESTED, _REMBG_SESSION
+    requested = os.getenv("DECORATION_REMBG_MODEL", "").strip() or "isnet-general-use"
     candidates = list(dict.fromkeys([
         requested,
         "isnet-general-use",
         "u2net",
     ]))
     with _REMBG_INIT_LOCK:
-        if _REMBG_SESSION is not None and _REMBG_MODEL == requested:
+        if _REMBG_SESSION is not None and _REMBG_REQUESTED == requested:
             return _REMBG_SESSION
         _REMBG_SESSION = None
         last_error: Exception | None = None
         for model in candidates:
             try:
                 _REMBG_SESSION = new_session(model)
-                _REMBG_MODEL = model
+                # Cache the fallback for this configuration, too.
+                _REMBG_REQUESTED = requested
                 return _REMBG_SESSION
             except Exception as error:
                 last_error = error

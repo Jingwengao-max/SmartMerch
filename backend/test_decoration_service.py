@@ -12,6 +12,7 @@ from decoration_generator import (
     DECORATION_NO_TEXT_GUARD,
     DECORATION_PROMPT_GUARD,
     _generation_prompt,
+    _get_rembg_session,
     _has_transparent_corners,
     _keep_largest_alpha_component,
     _prepare_image,
@@ -83,7 +84,7 @@ class DecorationServiceTests(unittest.TestCase):
             )
 
         with patch("decoration_generator._REMBG_SESSION", None), \
-                patch("decoration_generator._REMBG_MODEL", ""), \
+                patch("decoration_generator._REMBG_REQUESTED", ""), \
                 patch("rembg.new_session", return_value=object()), \
                 patch("rembg.remove", side_effect=fake_remove), \
                 patch.dict("os.environ", {
@@ -662,7 +663,22 @@ class DecorationServiceTests(unittest.TestCase):
         self.assertIsNotNone(prepared)
         self.assertEqual(prepared.getpixel((2, 2))[3], 0)
 
-    def test_decoration_background_defaults_to_fast_birefnet_without_matting(self):
+    def test_decoration_reuses_fallback_until_model_changes(self):
+        fallback, custom = object(), object()
+        factory = Mock(side_effect=[RuntimeError("unavailable"), fallback, custom])
+        with patch("decoration_generator._REMBG_SESSION", None), \
+                patch("decoration_generator._REMBG_REQUESTED", ""), \
+                patch.dict("os.environ", {"DECORATION_REMBG_MODEL": "isnet-general-use"}):
+            self.assertIs(_get_rembg_session(factory), fallback)
+            self.assertIs(_get_rembg_session(factory), fallback)
+            with patch.dict("os.environ", {"DECORATION_REMBG_MODEL": "birefnet-general-lite"}):
+                self.assertIs(_get_rembg_session(factory), custom)
+        self.assertEqual(
+            [call.args[0] for call in factory.call_args_list],
+            ["isnet-general-use", "u2net", "birefnet-general-lite"],
+        )
+
+    def test_decoration_background_defaults_to_isnet_without_matting(self):
         source = Image.new("RGB", (32, 32), (120, 80, 60))
         result = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
         with patch.dict("os.environ", {
@@ -671,14 +687,14 @@ class DecorationServiceTests(unittest.TestCase):
             "decoration_generator._REMBG_SESSION",
             None,
         ), patch(
-            "decoration_generator._REMBG_MODEL",
+            "decoration_generator._REMBG_REQUESTED",
             "",
         ), patch("rembg.new_session", return_value=object()) as new_session, patch(
             "rembg.remove",
             return_value=result,
         ) as remove:
             output = _remove_background_with_model(source)
-        new_session.assert_called_once_with("birefnet-general-lite")
+        new_session.assert_called_once_with("isnet-general-use")
         self.assertEqual(remove.call_count, 1)
         self.assertFalse(remove.call_args.kwargs["alpha_matting"])
         self.assertTrue(remove.call_args.kwargs["post_process_mask"])
@@ -696,7 +712,7 @@ class DecorationServiceTests(unittest.TestCase):
             "decoration_generator._REMBG_SESSION",
             None,
         ), patch(
-            "decoration_generator._REMBG_MODEL",
+            "decoration_generator._REMBG_REQUESTED",
             "",
         ), patch("rembg.new_session", return_value=object()), patch(
             "rembg.remove",

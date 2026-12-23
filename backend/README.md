@@ -37,12 +37,12 @@ py -m uvicorn api:app --host 127.0.0.1 --port 8000 --reload
 
 ### 抠图模型与对比
 
-商品默认使用 `isnet-general-use`，兼顾速度和轮廓质量；装饰默认保持
-`birefnet-general-lite`。可通过环境变量切换：
+商品和装饰默认使用 Docker 镜像已预装的 `isnet-general-use`。
+装饰模型加载失败后，同一进程会复用成功加载的备用模型，直到配置变更或进程重启。
 
 ```text
 PRODUCT_CUTOUT_MODEL=isnet-general-use
-DECORATION_REMBG_MODEL=birefnet-general-lite
+DECORATION_REMBG_MODEL=isnet-general-use
 PRODUCT_ALPHA_MATTING=off
 DECORATION_ALPHA_MATTING=auto
 DECORATION_GENERATION_WORKERS=5
