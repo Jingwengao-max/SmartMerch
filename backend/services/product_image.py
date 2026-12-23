@@ -13,9 +13,11 @@ def prepare_product(source: Path, target: Path, generated_dir: Path, upload_job_
     if re.fullmatch(r"[0-9a-f]{12}", upload_job_id):
         job_dir = generated_dir / upload_job_id
         manual = job_dir / "product_cutout_manual.png"
+        automatic = job_dir / "product_cutout.png"
         candidates = (
             (manual, manual),
-            (job_dir / source.name, job_dir / "product_cutout.png"),
+            (automatic, automatic),
+            (job_dir / source.name, automatic),
         )
         for previous_source, prepared in candidates:
             try:

@@ -90,6 +90,7 @@ npm run dev
 
 ```powershell
 npm run typecheck
+node --test tests/studio.test.mjs
 npm run build
 .\.venv\Scripts\python.exe -m unittest discover -s backend -v
 ```
@@ -99,6 +100,14 @@ npm run build
 仓库中的 [Dockerfile](Dockerfile) 会构建前端并由 FastAPI 提供页面和 API，[Railway 配置](railway.toml) 使用 `/api/health` 进行健康检查。容器默认将运行数据写入 `/data`。部署时挂载持久卷，并将 `SMARTMERCH_RUNTIME_DIR` 设为挂载目录。
 
 本地运行数据默认位于 `backend/`。其中 `generated/` 存放生成资源和动态模板，`works/` 存放作品资源，`data/app.db` 存放用户、会话和作品记录。迁移实例时应一起保留这些数据。可选的 Supabase 配置用于任务和反馈元数据记录。
+
+### 动态模板生成任务
+
+每个服务进程默认同时生成 2 张海报，可用 `TEMPLATE_GENERATION_MAX_CONCURRENCY` 调整到 1–8。另有 8 个等待名额，排满后接口返回 HTTP 503，建议 10 秒后重试。
+
+多进程部署时，各进程需要共享同一个运行目录。生成进程每 15 秒更新任务文件的修改时间。其他进程查询时，如果排队或运行中的任务超过 90 秒没有更新，会提示任务中断，需要重新生成。每个进程最多缓存 64 条已结束的任务，约 10 分钟后清理，磁盘上的结果仍可读取。
+
+工作室单次查询进度最多等待 30 秒，整个轮询过程最多等待 15 分钟。停止轮询不会取消服务器上仍在执行的任务。
 
 ### 部署时自动迁移本地账号
 

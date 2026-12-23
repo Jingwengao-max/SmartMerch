@@ -75,6 +75,7 @@ from services.account_bootstrap import (
 )
 from services.job_concurrency import (
     background_generation_slot,
+    generation_admission,
     limit_image_jobs,
 )
 
@@ -641,6 +642,16 @@ def generation_job_status(job_id: str, request: Request):
 
 def _run_async_dynamic_generation(*args: Any) -> None:
     job_id = str(args[0]) if args else ""
+    try:
+        _run_admitted_generation(*args)
+    except Exception as error:
+        fail_generation_job(job_id, f"模板生成失败：{error}")
+    finally:
+        generation_admission.release()
+
+
+def _run_admitted_generation(*args: Any) -> None:
+    job_id = str(args[0])
     slots = background_generation_slot()
     waited = False
     if not slots.acquire(blocking=False):
@@ -951,27 +962,34 @@ def generate_from_dynamic_template_async(
     if upload_job_id:
         require_upload_job(GENERATED_DIR, upload_job_id, request)
     job_id = uuid.uuid4().hex[:12]
-    job_dir = GENERATED_DIR / "template_jobs" / job_id
-    create_job(job_dir, request, response)
-    source = job_dir / f"source{suffix}"
-    source.write_bytes(image.file.read())
-    create_generation_job(
-        job_id,
-        persist_path=job_dir / "generation_job.json",
-    )
-    threading.Thread(
-        target=_run_async_dynamic_generation,
-        args=(
+    if not generation_admission.acquire(blocking=False):
+        raise HTTPException(503, "生成队列已满，请稍后重试。", headers={"Retry-After": "10"})
+    try:
+        job_dir = GENERATED_DIR / "template_jobs" / job_id
+        create_job(job_dir, request, response)
+        source = job_dir / f"source{suffix}"
+        source.write_bytes(image.file.read())
+        create_generation_job(
             job_id,
-            template_id,
-            template,
-            content,
-            source,
-            job_dir,
-            upload_job_id,
-        ),
-        daemon=True,
-    ).start()
+            persist_path=job_dir / "generation_job.json",
+        )
+        threading.Thread(
+            target=_run_async_dynamic_generation,
+            args=(
+                job_id,
+                template_id,
+                template,
+                content,
+                source,
+                job_dir,
+                upload_job_id,
+            ),
+            daemon=True,
+        ).start()
+    except Exception:
+        generation_admission.release()
+        fail_generation_job(job_id, "任务启动失败，请重试。")
+        raise
     return {
         "jobId": job_id,
         "async": True,

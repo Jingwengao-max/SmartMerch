@@ -442,9 +442,10 @@ export async function startPosterTemplateGeneration(input: {
   )
 }
 
-export async function fetchGenerationJob(jobId: string): Promise<GenerationJobStatus> {
+export async function fetchGenerationJob(jobId: string, signal?: AbortSignal): Promise<GenerationJobStatus> {
   return parseResponse<GenerationJobStatus>(
     await fetch(`${API_BASE}/api/generation-jobs/${encodeURIComponent(jobId)}`, {
+      signal,
       cache: 'no-store',
       credentials: 'include',
     }),

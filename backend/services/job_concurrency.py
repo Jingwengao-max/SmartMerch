@@ -21,12 +21,12 @@ def _background_generation_capacity() -> int:
     return max(1, min(8, value))
 
 
-_background_generation_slots = threading.BoundedSemaphore(
-    _background_generation_capacity()
-)
+_workers = _background_generation_capacity()
+_background_generation_slots = threading.BoundedSemaphore(_workers)
+# Bound both running and waiting threads, including the upload preparation phase.
+generation_admission = threading.BoundedSemaphore(_workers + 8)
 
 
 def background_generation_slot() -> threading.BoundedSemaphore:
     """Limit concurrent heavy template-generation background jobs."""
     return _background_generation_slots
-

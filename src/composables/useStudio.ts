@@ -229,6 +229,7 @@ async function setFile(file: File) {
       const cutoutResponse = await fetch(state.cutoutUrl, { cache: 'no-store' })
       if (!cutoutResponse.ok) throw new Error('读取透明商品图失败。')
       const cutoutBlob = await cutoutResponse.blob()
+      if (!isCurrent()) return
       const safeName = state.imageName.replace(/\.[^.]+$/, '') || 'product'
       state.cutoutFile = new File([cutoutBlob], `${safeName}-cutout.png`, {
         type: 'image/png',
@@ -314,6 +315,23 @@ async function loadDynamicTemplates() {
   }
 }
 
+let styleRevision = 0
+
+function invalidateCopyRequests() {
+  styleRevision++
+  state.copywriting = []
+  state.analyzing = false
+  state.translating = false
+  state.refiningIndex = -1
+  state.aiWarning = ''
+}
+
+function copyRequestGuard() {
+  const generation = state.editGeneration
+  const revision = styleRevision
+  return () => generation === state.editGeneration && revision === styleRevision
+}
+
 function selectStyle(key: string) {
   const target = styles.find((item) => item.key === key)
   if (!target?.available) return
@@ -324,19 +342,18 @@ function selectStyle(key: string) {
   state.dynamicTemplate = null
   state.fields = state.styleSpecs[key]?.fields ?? []
   state.copy = { ...(state.copyByStyle[key] ?? {}) }
-  state.copywriting = []
-  state.analyzing = false
-  state.translating = false
-  state.refiningIndex = -1
-  state.aiWarning = ''
+  invalidateCopyRequests()
 }
 
 async function selectDynamicTemplate(templateId: string) {
   if (!templateId || state.loadingTemplateDetail) return
+  const isCurrent = copyRequestGuard()
   state.loadingTemplateDetail = true
   state.error = ''
   try {
     const template = await fetchPosterTemplate(templateId)
+    if (!isCurrent()) return
+    invalidateCopyRequests()
     if (state.style && state.style !== `dynamic:${template.templateId}`) {
       state.copyByStyle[state.style] = { ...state.copy }
     }
@@ -368,6 +385,8 @@ async function selectDynamicTemplate(templateId: string) {
     state.copywriting = []
     state.aiWarning = ''
   } catch (error) {
+    if (!isCurrent()) return
+    invalidateCopyRequests()
     state.error = error instanceof Error ? error.message : '动态模板加载失败。'
     state.dynamicTemplate = null
     state.style = null
@@ -409,7 +428,7 @@ function applyCopywriting(option: CopyVariant) {
 
 async function generateCopySuggestions() {
   if (!state.jobId || state.analyzing || !state.style) return
-  const generation = state.editGeneration
+  const isCurrent = copyRequestGuard()
   state.analyzing = true
   state.error = ''
   try {
@@ -424,31 +443,31 @@ async function generateCopySuggestions() {
           style: state.style,
           context: { ...state.copy },
         })
-    if (state.editGeneration !== generation) return
+    if (!isCurrent()) return
     state.copywriting = result.copywriting
     state.aiWarning = result.warning
   } catch (error) {
-    if (state.editGeneration !== generation) return
+    if (!isCurrent()) return
     state.aiWarning = error instanceof Error ? error.message : '文案生成失败。'
   } finally {
-    if (state.editGeneration === generation) state.analyzing = false
+    if (isCurrent()) state.analyzing = false
   }
 }
 
 async function translateName() {
   const chineseName = String(state.copy.subtitle || '').trim()
   if (!chineseName || state.translating) return
-  const generation = state.editGeneration
+  const isCurrent = copyRequestGuard()
   state.translating = true
   state.aiWarning = ''
   try {
     const title = await translateProductName(chineseName)
-    if (state.editGeneration === generation) state.copy.title = title
+    if (isCurrent()) state.copy.title = title
   } catch (error) {
-    if (state.editGeneration !== generation) return
+    if (!isCurrent()) return
     state.aiWarning = error instanceof Error ? error.message : '英文名生成失败，请稍后重试。'
   } finally {
-    if (state.editGeneration === generation) state.translating = false
+    if (isCurrent()) state.translating = false
   }
 }
 
@@ -458,7 +477,7 @@ async function refineCopywriting(index: number, feedback: CopyFeedback) {
     Array.isArray(value) ? value.some((item) => item.trim()) : String(value ?? '').trim()
   ))
   if (!current || !hasFeedback || state.refiningIndex >= 0 || !state.style) return
-  const generation = state.editGeneration
+  const isCurrent = copyRequestGuard()
   state.refiningIndex = index
   state.error = ''
   try {
@@ -472,15 +491,15 @@ async function refineCopywriting(index: number, feedback: CopyFeedback) {
       : await refineCopy({
           jobId: state.jobId, style: state.style, current, feedback,
         })
-    if (state.editGeneration !== generation) return
+    if (!isCurrent()) return
     const refined = result.copywriting[0]
     if (refined) state.copywriting[index] = refined
     state.aiWarning = result.warning
   } catch (error) {
-    if (state.editGeneration !== generation) return
+    if (!isCurrent()) return
     state.error = error instanceof Error ? error.message : '按意见修改失败。'
   } finally {
-    if (state.editGeneration === generation) state.refiningIndex = -1
+    if (isCurrent()) state.refiningIndex = -1
   }
 }
 function selectCandidate(index: number) {
@@ -514,9 +533,15 @@ function applyDynamicGenerationResult(result: {
 }
 
 async function waitForDynamicGeneration(jobId: string, generation: number) {
+  const deadline = Date.now() + 15 * 60_000
   while (true) {
     if (state.editGeneration !== generation) return
-    const job = await fetchGenerationJob(jobId)
+    const remaining = deadline - Date.now()
+    const signal = AbortSignal.timeout(Math.max(0, Math.min(30_000, remaining)))
+    const job = await fetchGenerationJob(jobId, signal).catch((error) => {
+      if (signal.aborted) throw new Error('等待生成超时，请重新生成。')
+      throw error
+    })
     if (state.editGeneration !== generation) return
     state.generationEvents = job.events
     state.jobId = jobId
@@ -525,6 +550,7 @@ async function waitForDynamicGeneration(jobId: string, generation: number) {
       throw new Error(job.error || '模板生成失败。')
     }
     if (job.status !== 'completed' || !job.result) {
+      if (Date.now() >= deadline) throw new Error('等待生成超时，请重新生成。')
       await new Promise((resolve) => window.setTimeout(resolve, 650))
       continue
     }
@@ -556,6 +582,7 @@ async function startGenerate() {
         uploadJobId: state.uploadJobId,
         content: { ...state.copy },
       })
+      if (!isCurrent()) return
       state.jobId = started.jobId
       rememberPendingGeneration(started.jobId)
       await waitForDynamicGeneration(started.jobId, generation)
@@ -579,6 +606,7 @@ async function startGenerate() {
     state.genStep = genSteps.length - 1
   } catch (error) {
     if (!isCurrent()) return
+    clearPendingGeneration()
     state.error = error instanceof Error ? error.message : '生成失败，请稍后重试。'
   } finally {
     window.clearInterval(progress)
@@ -604,7 +632,8 @@ async function resumePendingGeneration(): Promise<boolean> {
     clearPendingGeneration()
     state.error = error instanceof Error ? error.message : '恢复生成任务失败。'
     if (!state.sourceFile) step.value = 0
-    return false
+    // Keep the recovery error visible instead of resetting it on mount.
+    return true
   } finally {
     if (state.editGeneration === generation) state.generating = false
   }
