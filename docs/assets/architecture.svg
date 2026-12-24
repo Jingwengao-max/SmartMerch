@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 500" width="1080" height="500" role="img" aria-labelledby="title desc">
+<title id="title">SmartMerch 系统架构</title>
+<desc id="desc">工作室通过 FastAPI 调用抠图、模板生成及渲染服务。外部模型按需调用，账号和作品记录存入 SQLite，模板和图片存放在运行目录。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#53877d"/></marker></defs>
+<rect width="1080" height="500" rx="20" fill="#f2f6f5"/>
+<g font-family="Inter,Segoe UI,Microsoft YaHei,PingFang SC,sans-serif" fill="#143d37">
+<g stroke="#53877d" fill="none" stroke-width="2.5" marker-end="url(#arrow)">
+<path d="M285 155H359" marker-start="url(#arrow)"/><path d="M645 155H719" marker-start="url(#arrow)"/>
+<path d="M502 262V302H250V344"/><path d="M502 302H617V344"/>
+<path d="M898 262V344" stroke-dasharray="7 6"/>
+</g>
+<g transform="translate(26 48)">
+<rect width="259" height="214" rx="14" fill="white" stroke="#c3d9d3"/>
+<text x="23" y="49" font-size="26" font-weight="700" fill="#123d36">Vue 3 工作室</text>
+<text x="23" y="83" font-size="20" fill="#45655f">TypeScript · Vite</text>
+<path d="M23 106H236" stroke="#d6e5e2"/>
+<g font-size="20" fill="#143d37"><text x="23" y="147">上传商品与校正版式</text><text x="23" y="183">候选预览与图层编辑</text></g>
+</g>
+<g transform="translate(360 48)">
+<rect width="285" height="214" rx="14" fill="#124c44" stroke="#c3d9d3"/>
+<text x="23" y="49" font-size="26" font-weight="700" fill="white">FastAPI</text>
+<text x="23" y="83" font-size="20" fill="#bae9de">Python · HTTP API</text>
+<path d="M23 106H262" stroke="#4b7d72"/>
+<g font-size="20" fill="#ffffff"><text x="23" y="147">账号会话与资源访问</text><text x="23" y="183">生成队列与进度查询</text></g>
+</g>
+<g transform="translate(720 48)">
+<rect width="334" height="214" rx="14" fill="white" stroke="#c3d9d3"/>
+<text x="23" y="49" font-size="26" font-weight="700" fill="#123d36">图像与版式处理</text>
+<text x="23" y="83" font-size="20" fill="#45655f">rembg · Pillow</text>
+<path d="M23 106H311" stroke="#d6e5e2"/>
+<g font-size="20" fill="#143d37"><text x="23" y="147">抠图修整与模板实例化</text><text x="23" y="183">分层文档与 PNG 渲染</text></g>
+</g>
+<g transform="translate(26 345)">
+<rect width="313" height="126" rx="14" fill="white" stroke="#c3d9d3"/>
+<text x="23" y="49" font-size="26" font-weight="700" fill="#123d36">SQLite</text>
+<text x="23" y="89" font-size="20" fill="#45655f">账号、会话、作品记录</text>
+
+</g>
+<g transform="translate(358 345)">
+<rect width="337" height="126" rx="14" fill="white" stroke="#c3d9d3"/>
+<text x="23" y="49" font-size="26" font-weight="700" fill="#123d36">运行目录</text>
+<text x="23" y="89" font-size="20" fill="#45655f">商品图、模板、作品素材</text>
+
+</g>
+<g transform="translate(715 345)">
+<rect width="339" height="126" rx="14" fill="#fff3dc" stroke="#e2b968"/>
+<text x="23" y="49" font-size="26" font-weight="700" fill="#123d36">外部模型 · 可选</text>
+<text x="23" y="89" font-size="20" fill="#45655f">视觉解析、文案、装饰生图</text>
+
+</g>
+</g></svg>
